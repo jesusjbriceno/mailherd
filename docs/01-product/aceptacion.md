@@ -2,7 +2,7 @@
 
 [Requisitos](requisitos.md) · [Datos sintéticos](inventario.csv)
 
-Casos especificados, pendientes de implementación y ejecución. Restablecer el conjunto inicial en cada caso. Simular proveedores, reloj, errores y permisos sin red. Las mutaciones descritas solo se permiten en el simulador de la fase correspondiente.
+[MH-P14](../12-poc/README.md) reproduce casos del inventario con dobles. La aceptación del backend sigue pendiente. Restablecer el conjunto inicial en cada caso. Simular proveedores, reloj, errores y permisos sin red. Las mutaciones descritas solo se permiten en el simulador de la fase correspondiente.
 
 ## Referencia del inventario
 

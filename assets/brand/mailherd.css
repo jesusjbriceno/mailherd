@@ -1,0 +1,23 @@
+/* MailHerd · opt-in palette, independent of application styles */
+.mailherd {
+  --mh-ink: #242B46;
+  --mh-paper: #FFFDF8;
+  --mh-yellow: #F5D34E;
+  --mh-coral: #ED6B61;
+  --mh-blue: #C7E5EC;
+  --mh-display: "Space Grotesk Variable", "Space Grotesk", system-ui, sans-serif;
+  --mh-body: "DM Sans Variable", "DM Sans", system-ui, sans-serif;
+  --mh-background: var(--mh-paper);
+  --mh-text: var(--mh-ink);
+  --mh-muted: #50566B;
+  --mh-focus: #B53E36;
+  --mh-link-hover: #A93832;
+}
+
+.mailherd[data-theme="dark"] {
+  --mh-background: var(--mh-ink);
+  --mh-text: var(--mh-paper);
+  --mh-muted: var(--mh-blue);
+  --mh-focus: var(--mh-yellow);
+  --mh-link-hover: var(--mh-yellow);
+}

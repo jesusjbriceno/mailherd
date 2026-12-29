@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "revision": 1,
+  "rules": [
+    {
+      "id": "conservar-documentos",
+      "when": { "any": [
+        { "field": "kind", "eq": "invoice" },
+        { "field": "kind", "eq": "failed" }
+      ] },
+      "action": "protect"
+    },
+    {
+      "id": "revisar-tienda",
+      "when": { "all": [
+        { "field": "sender", "eq": "store@example.org" },
+        { "field": "kind", "eq": "offer" },
+        { "field": "ageDays", "gte": 30 },
+        { "not": { "field": "unread", "eq": true } }
+      ] },
+      "except": { "field": "label", "has": "conservar" },
+      "action": "archive"
+    },
+    {
+      "id": "compilaciones-correctas",
+      "when": { "all": [
+        { "field": "domain", "eq": "example.org" },
+        { "field": "kind", "eq": "success" }
+      ] },
+      "action": "archive"
+    },
+    {
+      "id": "revisar-boletines",
+      "when": { "field": "listHeader", "eq": true },
+      "action": "reviewSubscription"
+    }
+  ]
+}

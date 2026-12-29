@@ -7,16 +7,22 @@ Las versiones son objetivos de planificación. No se ha publicado una versión f
 | MH-P00 | Estructura, instrucciones y registro de decisiones | Documentado |
 | MH-P01 | Visión, alcance y casos de uso | Documentado |
 | MH-P02 | Requisitos funcionales y no funcionales con pruebas trazables | Documentado |
-| MH-P03 | Identidad y recursos gráficos | Siguiente |
-| MH-P04 | Política de marca y contribución | Pendiente |
-| MH-P05–07 | Viabilidad de proveedores, amenazas y evaluación técnica | Pendiente |
-| MH-P08–10 | Arquitectura, capacidades y reglas | Pendiente |
-| MH-P11–13 | Interfaz, agentes y entorno reproducible | Pendiente |
-| MH-P14 | Especificación ejecutable de la prueba de concepto | Pendiente |
+| MH-P03 | [Identidad y recursos gráficos](docs/02-brand/identidad.md) | Recursos disponibles |
+| MH-P04 | [Política de marca](docs/02-brand/marca.md) y [contribución](CONTRIBUTING.md) | Documentado |
+| MH-P05 | [Viabilidad de proveedores](docs/03-providers/viabilidad.md) | Evaluación documental |
+| MH-P06 | [Modelo de amenazas](docs/04-security/amenazas.md) y [pruebas propuestas](docs/04-security/pruebas.md) | Documentado |
+| MH-P07 | [Evaluación técnica](docs/05-technology/evaluacion.md) y [mediciones](docs/05-technology/mediciones.md) | Referencia local medida |
+| MH-P08 | [Arquitectura y contratos](docs/06-architecture/arquitectura.md) | Diseño propuesto |
+| MH-P09 | [Capacidades por cuenta](docs/07-capabilities/modelo.md) | Modelo y ensayos sintéticos |
+| MH-P10 | [Motor de reglas](docs/08-rules/motor.md) | Simulación sintética |
+| MH-P11 | [Interfaz](docs/09-interface/README.md) | Prototipo local navegable |
+| MH-P12 | [Contrato de agentes](docs/10-agents/contrato.md) | Simulación local |
+| MH-P13 | [Entorno reproducible](docs/11-environment/README.md) | Verificación local |
+| MH-P14 | [Especificación ejecutable del inventario](docs/12-poc/README.md) | Simulación local |
 
 ## Próxima tarea
 
-MH-P03. Documentar la identidad visual de MailHerd y preparar recursos independientes para Argos. Conservar los [requisitos](docs/01-product/requisitos.md) y el [protocolo](docs/01-product/aceptacion.md) como referencia para MH-P14.
+Contrastar el primer prototipo de backend con [MH-P14](docs/12-poc/README.md). Validar persistencia, recuperación y aislamiento con dobles antes de cualquier ensayo autorizado con Gmail.
 
 ## Hitos funcionales tentativos
 

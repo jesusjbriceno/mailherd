@@ -39,4 +39,4 @@ Propuesta derivada de la [visión](vision.md). Cada ID enlaza su caso de aceptac
 
 ## Dependencias abiertas
 
-MH-P05 debe verificar permisos mínimos, campos disponibles y límites de cada proveedor. MH-P06 debe precisar almacenamiento de credenciales, riesgos y recuperación. MH-P07 evaluará tecnologías y presupuestos de recursos. La ubicación del servidor y los resultados de instalaciones particulares no forman parte del contrato público.
+[MH-P05](../03-providers/viabilidad.md) recoge los permisos, campos y límites documentados. Queda por verificar el comportamiento de cada conector y la cobertura real de cada cuenta. [MH-P06](../04-security/amenazas.md) propone controles de custodia y recuperación pendientes de [prueba](../04-security/pruebas.md). [MH-P07](../05-technology/evaluacion.md) aporta una referencia local de persistencia. Los presupuestos de recursos siguen pendientes de pruebas en cada destino. La ubicación del servidor y los resultados de instalaciones particulares no forman parte del contrato público.

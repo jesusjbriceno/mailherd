@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; img-src blob:; script-src 'unsafe-inline'">
+<title>MailHerd · Revisión de marca</title>
+<link rel="stylesheet" href="../../assets/brand/mailherd.css">
+<style>
+body { margin: auto; padding: 5vw; max-width: 1080px; background: var(--mh-paper); color: var(--mh-ink); font: 1rem/1.5 var(--mh-body) }
+h1,h2,strong { font-family: var(--mh-display); line-height: 1.15 }
+h1 { font-size: clamp(2rem,5vw,4rem); margin: .5em 0 }
+strong,input::file-selector-button { background: var(--mh-yellow); color: var(--mh-ink); padding: .5em 1em; border: 2px solid; font-weight: bold }
+input { max-width: 100%; font: inherit }
+input::file-selector-button { cursor: pointer; margin-right: 1em }
+input:focus-visible { outline: 3px solid var(--mh-focus); outline-offset: 4px }
+main { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,360px),1fr)); gap: 1rem }
+section { background: var(--mh-background); color: var(--mh-text); border: 2px solid var(--mh-ink); padding: 1rem }
+section h2 { margin: 0 }
+.large { display: grid; place-items: center; height: 300px; color: var(--mh-muted) }
+img { object-fit: contain; display: block }
+.large img { width: 100%; height: 280px; min-width: 0 }
+.sizes { display: flex; justify-content: space-around; align-items: end; border-top: 1px solid; padding-top: 1rem }
+figure { margin: 0; text-align: center }
+figure img { margin: 0 auto .5rem }
+</style>
+<body class="mailherd">
+<strong>MailHerd</strong>
+<h1>Revisión de marca</h1>
+<p>Elige una pieza individual de Argos. Para revisar el favicon, usa un isotipo cuadrado y ajusta el zoom del navegador al 100 %.</p>
+<label for="file">Imagen local (SVG, PNG o WebP)</label>
+<p><input type="file" id="file" accept="image/png,image/webp,image/svg+xml"></p>
+<p role="status">La imagen se procesa en este navegador. No se guarda ni se envía.</p>
+<main>
+  <section class="mailherd"><h2>Papel</h2><div class="large">Vista previa</div><div class="sizes"></div></section>
+  <section class="mailherd" data-theme="dark"><h2>Tinta</h2><div class="large">Vista previa</div><div class="sizes"></div></section>
+</main>
+<p>Comprueba las orejas, el contorno del sobre y los bordes transparentes. Las medidas indican el tamaño del recuadro en píxeles CSS. La imagen conserva sus proporciones.</p>
+<script>
+let active
+document.querySelector('#file').addEventListener('change', async event => {
+  const file = event.target.files[0]
+  if (!file) return
+  if (active) URL.revokeObjectURL(active)
+  const url = active = URL.createObjectURL(file)
+  const status = document.querySelector('[role=status]')
+  status.textContent = 'Cargando…'
+  document.querySelectorAll('.large,.sizes').forEach(box => box.replaceChildren())
+  const image = new Image()
+  image.alt = 'Pieza seleccionada'
+  image.src = url
+  try {
+    if (!['image/png','image/webp','image/svg+xml'].includes(file.type)) throw Error()
+    await image.decode()
+  } catch {
+    if (active === url) status.textContent = 'No se pudo abrir la imagen. Elige un SVG, PNG o WebP válido.'
+    URL.revokeObjectURL(url)
+    return
+  }
+  if (active !== url) return
+  status.textContent = file.type === 'image/svg+xml' ? 'SVG escalable' : image.naturalWidth + ' × ' + image.naturalHeight + ' px' +
+    (image.naturalWidth !== image.naturalHeight ? ' · Formato rectangular. Para el favicon revisa también una versión cuadrada.' : '')
+  for (const panel of document.querySelectorAll('section')) {
+    panel.querySelector('.large').append(image.cloneNode())
+    for (const size of [16, 32, 64]) {
+      const icon = image.cloneNode()
+      icon.width = icon.height = size
+      icon.alt = ''
+      const figure = document.createElement('figure')
+      const label = document.createElement('figcaption')
+      label.textContent = size + ' px'
+      figure.append(icon, label)
+      panel.querySelector('.sizes').append(figure)
+    }
+  }
+})
+</script>
+</body>
+</html>

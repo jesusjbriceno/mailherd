@@ -1,0 +1,11 @@
+{
+  "name": "mailherd-labs",
+  "private": true,
+  "engines": { "node": "24.24.0" },
+  "scripts": {
+    "poc": "node tools/bench/poc.test.mjs",
+    "verify": "node tools/verify.mjs",
+    "bench": "node tools/bench/inventory.mjs",
+    "demo": "node tools/bench/ui-bundle.mjs --check"
+  }
+}

@@ -28,4 +28,6 @@ Una limpieza puntual por antigüedad puede eliminar justificantes junto con prom
 | MCP y automatización | Delimitar permisos por cuenta, diferenciar simulación de ejecución y probar denegaciones. |
 | Docker y binarios | Reproducir la instalación en un entorno limpio sin dependencias privadas. |
 
+MH-P08 propone un [proceso modular](../adr/0001-proceso-modular.md) y la [confirmación conjunta de lote y progreso](../adr/0002-confirmacion-de-lotes.md). Ambos registros esperan validación con el prototipo.
+
 Registrar decisiones técnicas relevantes en docs/adr/ al tomarlas. Incluir contexto, alternativas, evidencia, decisión, consecuencias y condición de revisión. No existe aún una selección definitiva de stack.
