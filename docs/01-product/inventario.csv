@@ -1,0 +1,15 @@
+account,id,thread,sender,received_utc,unread,estimated_bytes,fixture_type
+A,m01,t01,store@example.org,2026-01-01T12:00:00Z,0,1024,invoice
+A,m02,t01,store@example.org,2026-01-02T12:00:00Z,0,1024,offer
+A,m03,t03,store@example.org,2026-01-03T12:00:00Z,1,1024,other
+A,m04,t04,store@example.org,2026-01-04T12:00:00Z,0,1024,other
+A,m05,t05,build@example.org,2026-01-05T12:00:00Z,0,1024,failed
+A,m06,t06,build@example.org,2026-01-06T12:00:00Z,1,1024,success
+A,m07,t07,build@example.org,2026-02-07T12:00:00Z,0,1024,other
+A,m08,t08,build@example.org,2026-02-08T12:00:00Z,0,1024,other
+A,m09,t09,news@example.org,2026-02-09T12:00:00Z,1,1024,newsletter
+A,m10,t10,news@example.org,2026-02-10T12:00:00Z,0,1024,other
+A,m11,t11,news@example.org,2026-02-11T12:00:00Z,0,1024,other
+A,m12,t12,news@example.org,2026-02-12T12:00:00Z,1,,other
+B,m01,t01,store@example.org,2026-01-01T12:00:00Z,0,1024,invoice
+B,m02,t01,store@example.org,2026-01-02T12:00:00Z,0,1024,offer
