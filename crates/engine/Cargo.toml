@@ -1,0 +1,17 @@
+[package]
+name = "mailherd-engine"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "UI-independent, read-only mail inventory engine with SQLite persistence"
+
+[dependencies]
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[dev-dependencies]
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+
+[[example]]
+name = "crash_engine"
