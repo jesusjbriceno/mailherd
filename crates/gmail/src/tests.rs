@@ -2234,3 +2234,16 @@ fn callback_waits_for_data_on_a_non_blocking_socket() {
     worker.join().expect("worker");
     assert!(rx.try_recv().is_ok(), "the genuine return was dropped");
 }
+
+/// Shape of the file Google Cloud Console downloads, with invented values.
+#[test]
+fn client_config_accepts_the_file_google_downloads() {
+    let file = br#"{"installed":{"client_id":"1-a.apps.googleusercontent.com","project_id":"p",
+        "auth_uri":"https://accounts.google.com/o/oauth2/auth",
+        "token_uri":"https://oauth2.googleapis.com/token",
+        "auth_provider_x509_cert_url":"https://www.googleapis.com/oauth2/v1/certs",
+        "client_secret":"invented","redirect_uris":["http://localhost"]}}"#;
+    let client = ClientConfig::from_json(file).expect("genuine file");
+    let (_authorization, url) = Authorization::start(client).expect("start");
+    assert!(url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"));
+}

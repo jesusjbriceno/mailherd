@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroize;
 
 pub const AUTH_URI: &str = "https://accounts.google.com/o/oauth2/v2/auth";
+/// Older address that the downloaded client files still state. Never opened.
+const FILE_AUTH_URI: &str = "https://accounts.google.com/o/oauth2/auth";
 pub const TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
 pub const REVOKE_URI: &str = "https://oauth2.googleapis.com/revoke";
 pub const SCOPE: &str = "https://www.googleapis.com/auth/gmail.metadata";
@@ -193,10 +195,13 @@ impl ClientConfig {
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
             .ok_or(OAuthError::InvalidFile)?;
-        for (key, expected) in [("auth_uri", AUTH_URI), ("token_uri", TOKEN_URI)] {
+        for (key, expected) in [
+            ("auth_uri", &[AUTH_URI, FILE_AUTH_URI][..]),
+            ("token_uri", &[TOKEN_URI][..]),
+        ] {
             if let Some(value) = installed.get(key) {
                 let uri = value.as_str().ok_or(OAuthError::InvalidFile)?;
-                if uri != expected {
+                if !expected.contains(&uri) {
                     return Err(OAuthError::InvalidFile);
                 }
             }
