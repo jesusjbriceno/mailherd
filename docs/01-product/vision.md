@@ -2,7 +2,11 @@
 
 ## Para quién
 
-Personas que gestionan correo personal, proyectos y servicios en varias cuentas. Quieren localizar pendientes, conservar documentos y reducir avisos repetidos sin cambiar de cliente ni entregar el buzón completo a un tercero.
+Personas que gestionan correo personal, proyectos y servicios en varias cuentas. Quieren localizar pendientes, conservar documentos y reducir avisos repetidos sin cambiar de cliente ni entregar el buzón completo a un tercero. No necesitan conocimientos técnicos para instalar MailHerd ni para usarlo.
+
+## Cómo se entrega
+
+Una aplicación de escritorio que se instala como cualquier otra, sin terminal, servidor ni dependencias previas. Empieza por Windows y mantiene macOS y Linux como objetivos. Los datos se quedan en el equipo, dentro de la sesión del usuario. El [ADR 0003](../adr/0003-aplicacion-de-escritorio.md) recoge la decisión y su condición. El acceso a Gmail sigue necesitando una [preparación por cuenta](../13-gmail/README.md) hasta que Google verifique la aplicación.
 
 ## Recorrido previsto
 
@@ -24,19 +28,20 @@ Personas que gestionan correo personal, proyectos y servicios en varias cuentas.
 
 ## Primera entrega funcional prevista · 0.1.0
 
-Limitar el ensayo a una cuenta Gmail y a un inventario de solo lectura. Empezar con datos sintéticos. Cualquier ensayo real requiere autorización específica. Presentar recuento por remitente, volumen por periodo, estado de lectura y cobertura. Indicar si el tamaño disponible es estimado. Evitar exponer asuntos y direcciones en registros o ejemplos públicos.
+Entregar una aplicación instalable con inventario de solo lectura para una o varias cuentas de Gmail. Ensayar primero con una cuenta. Empezar con datos sintéticos. Cualquier ensayo real requiere autorización específica. Presentar recuento por remitente, volumen por periodo, estado de lectura y cobertura. Indicar si el tamaño disponible es estimado. Evitar exponer asuntos y direcciones en registros o ejemplos públicos.
 
 ### Criterios de aceptación propuestos
 
 - Con 12 mensajes sintéticos de tres remitentes en dos páginas, los totales por remitente suman 12. Repetir una página no duplica filas.
 - Si falla la segunda página, el informe indica resultado parcial. Al reanudar con los mismos datos, el total coincide con una ejecución limpia.
+- La aplicación se instala sin permisos de administrador ni herramientas de desarrollo. Al cerrarla a mitad del inventario y volver a abrirla, termina con los mismos doce mensajes.
 - Un permiso revocado interrumpe el acceso y devuelve un diagnóstico sin credenciales.
 - La traza de pruebas registra cero escrituras en el buzón y cero llamadas a modelos de IA. Los mensajes no cambian de estado.
 - El informe separa resultados observados de estimaciones. Un campo ausente se muestra como desconocido.
 
 ## Fuera del primer hito
 
-Sin envío de correo, borrado, archivado, etiquetado remoto, bajas automáticas, ejecución de reglas, panel obligatorio ni integración con agentes. El SaaS y la sustitución del cliente de correo quedan fuera del alcance inicial del producto.
+Sin envío de correo, borrado, archivado, etiquetado remoto, bajas automáticas, ejecución de reglas ni integración con agentes. La versión web o alojada queda aplazada y necesitará inicio de sesión desde su primera entrega. El SaaS y la sustitución del cliente de correo quedan fuera del alcance inicial del producto.
 
 ## Cómo evaluar la utilidad
 

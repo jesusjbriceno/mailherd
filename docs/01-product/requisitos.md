@@ -14,6 +14,10 @@ Propuesta derivada de la [visión](vision.md). Cada ID enlaza su caso de aceptac
 | [ANA-01](aceptacion.md#ana-01) | 0.1.0 | P0 | Mostrar cobertura, fecha de corte y recuentos por remitente, periodo y lectura. |
 | [SEC-01](aceptacion.md#sec-01) | 0.1.0 | P0 | Evitar escrituras remotas, descargas de cuerpos y adjuntos y llamadas a IA. |
 | [SEC-02](aceptacion.md#sec-02) | 0.1.0 | P0 | Excluir datos privados de trazas y errores. |
+| [ACC-02](aceptacion.md#acc-02) | 0.1.0 | P0 | Aislar los registros de cuentas distintas. |
+| [ACC-03](aceptacion.md#acc-03) | 0.1.0 | P0 | Guardar por cuenta la configuración de acceso de Google. |
+| [SEC-03](aceptacion.md#sec-03) | 0.1.0 | P0 | No publicar servicios ni entregar credenciales a la interfaz. Exigir inicio de sesión en cualquier versión alojada. |
+| [INS-01](aceptacion.md#ins-01) | 0.1.0 | P0 | Instalar, actualizar y desinstalar sin permisos de administrador ni dependencias previas. |
 | [NFR-01](aceptacion.md#nfr-01) | 0.1.0 | P0 | Ejecutar el inventario sin dependencias opcionales. |
 | [NFR-02](aceptacion.md#nfr-02) | 0.1.0 | P1 | Medir tiempo, memoria máxima y crecimiento de disco de forma reproducible. |
 
@@ -21,7 +25,6 @@ Propuesta derivada de la [visión](vision.md). Cada ID enlaza su caso de aceptac
 
 | ID | Hito | Prioridad | Requisito |
 | --- | --- | --- | --- |
-| [ACC-02](aceptacion.md#acc-02) | 0.2.0 | P0 | Aislar los registros de cuentas distintas. |
 | [PRV-02](aceptacion.md#prv-02) | 0.3.0 | P0 | Respetar capacidades IMAP sin alterar lectura ni carpetas. |
 | [PRV-03](aceptacion.md#prv-03) | 0.4.0 | P0 | Normalizar Outlook conservando identificadores de origen. |
 | [CLS-01](aceptacion.md#cls-01) | 0.5.0 | P0 | Clasificar mensajes de un hilo por separado. |

@@ -17,7 +17,9 @@ Para retomar el proyecto, lee en orden estos documentos.
 13. [Contrato de agentes](10-agents/contrato.md) describe permisos, consultas agregadas y propuestas inactivas.
 14. [Entorno reproducible](11-environment/README.md) reúne comandos, verificación y relevo entre entornos.
 15. [Especificación ejecutable](12-poc/README.md) detalla las pruebas del inventario de solo lectura.
-16. [Hoja de ruta](../ROADMAP.md) identifica la siguiente entrega.
-17. [Instrucciones para agentes](../AGENTS.md) recoge las reglas de trabajo y verificación.
+16. [Aplicación de escritorio](adr/0003-aplicacion-de-escritorio.md) explica por qué se eligen Rust y Tauri y qué falta por demostrar.
+17. [Conectar Gmail](13-gmail/README.md) es el borrador de la guía para habilitar cada cuenta.
+18. [Hoja de ruta](../ROADMAP.md) identifica la siguiente entrega.
+19. [Instrucciones para agentes](../AGENTS.md) recoge las reglas de trabajo y verificación.
 
 El estado de cada propuesta debe ser explícito. Una decisión aceptada orienta el desarrollo. Solo una implementación verificada puede anunciarse como disponible.

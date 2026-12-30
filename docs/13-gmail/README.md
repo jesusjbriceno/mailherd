@@ -1,0 +1,48 @@
+# Conectar tus cuentas de Gmail
+
+**Borrador.** MailHerd todavía no conecta con Gmail. Esta guía describe el recorrido previsto y falta ensayarla con una cuenta real.
+
+Google exige revisar las aplicaciones públicas que leen el correo. Para que puedas usar MailHerd sin esperar a esa revisión, cada persona crea su propio acceso en el **modo personal** de Google. Es un acceso tuyo, y solo funciona con la cuenta que lo crea.
+
+## Antes de empezar
+
+- Una cuenta de Gmail. En cuentas de empresa o centro educativo puede que el administrador tenga que autorizarlo.
+- Unos minutos por cada cuenta. Si tienes cuatro cuentas de Gmail, repite el recorrido con cada una.
+
+## Pasos para cada cuenta
+
+1. En MailHerd, elige **Añadir cuenta de Gmail**. El asistente abrirá las páginas de Google en tu navegador.
+2. Comprueba arriba a la derecha que has entrado con la cuenta que quieres conectar.
+3. En la [página de modo personal](https://console.cloud.google.com/auth/overview/personal), deja que Google cree un proyecto nuevo y elige **Aplicación de escritorio**.
+4. Descarga el archivo con los datos del cliente. No lo compartas ni lo subas a ningún sitio.
+5. Activa la **API de Gmail** en ese mismo proyecto.
+6. Vuelve a MailHerd e importa el archivo.
+7. Autoriza el acceso en el navegador. MailHerd pedirá ver metadatos, como remitente, fecha y etiquetas. No pedirá leer el contenido ni modificar el correo.
+
+Después puedes borrar el archivo descargado. MailHerd guardará lo necesario con la protección de tu usuario del sistema.
+
+## Si tienes muchas cuentas
+
+Puedes crear un solo proyecto para usuarios externos y utilizar el mismo archivo en todas. A cambio, la preparación tiene más pasos y Google mostrará un aviso de aplicación no verificada al conectar cada cuenta. Admite menos de cien usuarios. Publica el proyecto en producción. En modo de prueba, el acceso caduca a los siete días.
+
+Un proyecto creado en modo personal no puede convertirse en uno externo.
+
+## Si algo no funciona
+
+| Qué ocurre | Qué revisar |
+| --- | --- |
+| Google indica `client_user_mismatch` | Has entrado con una cuenta distinta de la que creó el proyecto. |
+| MailHerd dice que la API está desactivada | Repite el paso 5 en el mismo proyecto y espera unos minutos. |
+| El acceso deja de funcionar a los siete días | El proyecto está en modo de prueba. Usa el modo personal o publícalo en producción. |
+
+## Retirar el acceso
+
+Desconecta la cuenta en MailHerd y elimina el permiso en [tu cuenta de Google](https://myaccount.google.com/connections). Los informes ya guardados quedan en tu equipo y solo puedes leerlos tú. Bórralos desde MailHerd si no los necesitas.
+
+## Qué falta comprobar
+
+- El recorrido completo en modo personal, incluida la activación de la API.
+- Qué partes del archivo son necesarias y cómo se protegen en cada sistema.
+- El límite de Google sobre copias permanentes de datos y su efecto en los informes guardados.
+
+Referencias: [modo personal](https://support.google.com/cloud/answer/15544987) · [audiencia y caducidad](https://support.google.com/cloud/answer/15549945) · [aplicaciones sin verificar](https://support.google.com/cloud/answer/7454865) · [política de datos de Gmail](https://developers.google.com/workspace/workspace-api-user-data-developer-policy)

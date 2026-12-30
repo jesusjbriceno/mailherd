@@ -7,15 +7,17 @@
 
 **Tu correo. Tus reglas. Tu infraestructura.**
 
-MailHerd es un proyecto de software libre para organizar varios buzones desde una instalación propia y seguir usando tu cliente de correo habitual. Prevé integrar Gmail, Outlook e IMAP y funcionar sin servicios de IA.
+MailHerd es un proyecto de software libre para organizar varios buzones desde tu equipo y seguir usando tu cliente de correo habitual. Prevé integrar Gmail, Outlook e IMAP y funcionar sin servicios de IA.
 
-**En fase de diseño.** Hay documentación, recursos gráficos y un [ensayo de persistencia con datos sintéticos](docs/05-technology/mediciones.md). Aún no hay un servicio desplegado ni conexión a cuentas. El primer hito será inventariar una cuenta de Gmail en modo de solo lectura.
+**En fase de diseño.** Hay documentación, recursos gráficos y un [ensayo de persistencia con datos sintéticos](docs/05-technology/mediciones.md). Aún no hay un servicio desplegado ni conexión a cuentas. El primer hito será una aplicación de escritorio instalable que haga un inventario de solo lectura de tus cuentas de Gmail. Empezará por Windows con [Rust y Tauri](docs/adr/0003-aplicacion-de-escritorio.md). Todavía no hay versiones para descargar.
 
 **Prueba el [prototipo de interfaz](docs/09-interface/README.md).** Abre [index.html](docs/09-interface/index.html) desde el clon local para explorar dos cuentas simuladas, revisar propuestas y editar reglas. Al recargar se reinicia la demo.
 
 Con Git y Node.js 24.24.0, ejecuta `npm run verify` o `node tools/verify.mjs` desde la raíz. No hace falta instalar paquetes. Consulta la [guía del entorno](docs/11-environment/README.md).
 
 Ejecuta `npm run poc` para comprobar la [especificación del inventario de solo lectura](docs/12-poc/README.md) con un proveedor en memoria.
+
+El [borrador para conectar Gmail](docs/13-gmail/README.md) explica cómo habilitará cada persona sus cuentas.
 
 La [evaluación de proveedores](docs/03-providers/viabilidad.md) compara las capacidades documentadas y recoge las pruebas pendientes con cuentas simuladas.
 
@@ -33,6 +35,6 @@ Una tienda puede enviarte una factura y una promoción el mismo día. MailHerd d
 
 [English](README.md) · [Documentación](docs/README.md) · [Hoja de ruta](ROADMAP.md) · [Contribuir](CONTRIBUTING.md) · [Seguridad](SECURITY.md)
 
-El código se distribuye bajo [Apache-2.0](LICENSE). Para forks, atribución y uso de Argos, consulta la [política de marca](docs/02-brand/marca.md).
+El código y los recursos gráficos se distribuyen bajo [Apache-2.0](LICENSE). Para forks, atribución y uso de Argos, consulta la [política de marca](docs/02-brand/marca.md).
 
 Un proyecto de Universo Invisible. [Identidad visual de MailHerd](docs/02-brand/identidad.md)

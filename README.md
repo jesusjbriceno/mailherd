@@ -7,15 +7,17 @@
 
 **Your mail. Your rules. Your infrastructure.**
 
-MailHerd is a self-hosted project for organizing several inboxes from one place while keeping your preferred mail client. Gmail, Outlook and IMAP are target providers. The design works without an AI service.
+MailHerd is a free software project for organizing several inboxes from your own computer while keeping your preferred mail client. Gmail, Outlook and IMAP are target providers. The design works without an AI service.
 
-**Status · Design stage.** The repository includes documentation, visual assets and a [synthetic storage benchmark](docs/05-technology/mediciones.md) (Spanish). No backend is deployed and no mailboxes are connected. The first milestone is a read-only inventory of one Gmail account.
+**Status · Design stage.** The repository includes documentation, visual assets and a [synthetic storage benchmark](docs/05-technology/mediciones.md) (Spanish). No backend is deployed and no mailboxes are connected. The first milestone is an installable desktop app that takes a read-only inventory of your Gmail accounts. It will start on Windows with [Rust and Tauri (Spanish)](docs/adr/0003-aplicacion-de-escritorio.md). There are no releases to download yet.
 
 **Try the [offline interface prototype](docs/09-interface/README.md).** Open [index.html](docs/09-interface/index.html) from a local clone to explore two simulated accounts, inspect proposals and edit rules. Reloading resets the demo.
 
 With Git and Node.js 24.24.0, run `npm run verify` or `node tools/verify.mjs` from the repository root. No package installation is required. See the [environment guide (Spanish)](docs/11-environment/README.md).
 
 Run `npm run poc` to check the [read-only inventory specification (Spanish)](docs/12-poc/README.md) against an in-memory provider.
+
+The [draft guide to connecting Gmail (Spanish)](docs/13-gmail/README.md) explains how each person will enable their own accounts.
 
 The [provider assessment (Spanish)](docs/03-providers/viabilidad.md) compares documented capabilities and lists tests still to run with simulated accounts.
 
@@ -33,6 +35,6 @@ Imagine receiving a receipt and a promotion from the same store. MailHerd should
 
 [Español](README.es.md) · [Documentation](docs/README.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-Documentation is primarily in Spanish. The code is licensed under [Apache-2.0](LICENSE). For forks, attribution and the use of Argos, see the [brand guidelines (Spanish)](docs/02-brand/marca.md).
+Documentation is primarily in Spanish. The code and artwork are licensed under [Apache-2.0](LICENSE). For forks, attribution and the use of Argos, see the [brand guidelines (Spanish)](docs/02-brand/marca.md).
 
 A project by Universo Invisible. [MailHerd visual identity (Spanish)](docs/02-brand/identidad.md)
