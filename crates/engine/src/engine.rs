@@ -258,7 +258,8 @@ impl Engine {
 
     /// Startup recovery for the sole owning process: releases reservations
     /// left behind by a previous life of this process. Expired reservations
-    /// are additionally taken over by `reserve` on its own.
+    /// are additionally taken over by `reserve` on its own. Call it once, before
+    /// any worker starts: it also drops reservations of live handles.
     pub fn recover(&self) -> Result<(), EngineError> {
         self.write(|tx| {
             tx.execute(
@@ -647,8 +648,8 @@ impl Engine {
             tx.execute("DELETE FROM accounts WHERE id = ?1", [account])?;
             Ok(())
         })?;
-        // Best effort: also drop the deleted pages from the write-ahead log.
-        // A concurrent reader only delays this until the next checkpoint.
+        // Best effort: also drop the deleted pages from the write-ahead log. With
+        // a concurrent reader they stay there until SQLite reuses or closes it.
         let _ = self
             .store
             .conn()
@@ -821,7 +822,11 @@ fn fetch(
     let mut messages = Vec::with_capacity(page.ids.len());
     for id in &page.ids {
         let message = provider.get_metadata(id)?;
-        if message.id != *id {
+        // SQLite stores signed integers; a larger size cannot be genuine.
+        let oversized = message
+            .estimated_bytes
+            .is_some_and(|n| i64::try_from(n).is_err());
+        if message.id != *id || oversized {
             return Err(ProviderError::Malformed);
         }
         messages.push(message);

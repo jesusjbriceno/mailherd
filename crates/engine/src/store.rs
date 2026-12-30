@@ -141,6 +141,25 @@ fn acquire_lock(path: &Path) -> Result<Arc<LockSlot>, EngineError> {
     Ok(slot)
 }
 
+/// Creates the database readable only by its owner; SQLite gives its journal
+/// files the same mode. On Windows the profile folder already protects it.
+#[cfg(unix)]
+fn restrict(path: &Path) -> Result<(), EngineError> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn restrict(_: &Path) -> Result<(), EngineError> {
+    Ok(())
+}
+
 fn open_connection(path: &Path) -> Result<Connection, EngineError> {
     let conn = Connection::open(path).map_err(EngineError::Storage)?;
     let _: String = conn
@@ -180,6 +199,7 @@ impl Store {
             std::fs::create_dir_all(parent)?;
         }
         let lock = acquire_lock(path)?;
+        restrict(path)?;
         let conn = open_connection(path)?;
         migrate(&conn)?;
         Ok(Store(Arc::new(StoreInner {

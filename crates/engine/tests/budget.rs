@@ -211,3 +211,20 @@ fn storage_failures_share_the_budget() {
         now += 10_000;
     }
 }
+
+#[test]
+fn impossible_size_is_malformed_and_uses_the_budget() {
+    let db = TempDb::new();
+    let engine = db.engine();
+    setup_account(&engine, "A");
+    let mut rows = fixture_rows("A");
+    rows[0].estimated_bytes = Some(u64::MAX);
+    let mut provider = SyntheticProvider::from_rows(rows, 6);
+    let mut now = T0;
+    for expected in ["waiting", "waiting", "paused"] {
+        let report = engine.step("A", &mut provider, now).expect("step");
+        assert_eq!(report.status, expected);
+        assert_eq!(report.cause.as_deref(), Some("malformed"));
+        now += 10_000;
+    }
+}

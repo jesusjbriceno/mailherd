@@ -362,3 +362,17 @@ fn request_repeated_after_a_newer_inventory_starts_nothing() {
     assert_eq!(report.cutoff, CUTOFF + 1);
     assert_eq!(engine.published(&owner, "B").expect("published"), published);
 }
+
+#[cfg(unix)]
+#[test]
+fn store_files_are_readable_only_by_their_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let db = TempDb::new();
+    let engine = db.engine();
+    setup_account(&engine, "A");
+    for suffix in ["", "-wal"] {
+        let file = format!("{}{suffix}", db.path.display());
+        let mode = std::fs::metadata(&file).expect("file").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{suffix}");
+    }
+}
