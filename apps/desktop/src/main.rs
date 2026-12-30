@@ -1,148 +1,136 @@
 //! MailHerd desktop app: tray icon, one window and a background worker.
-//! It opens no ports. This build only knows fictitious accounts.
+//! It opens no ports, except a temporary one on 127.0.0.1 while the user
+//! authorises an account in the browser.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use mailherd_engine::{
-    AccountInfo, Engine, EngineError, Report, SAMPLE_CUTOFF, SyntheticProvider, storage_retry_delay,
+use mailherd_engine::Engine;
+use mailherd_service::{
+    BrowserOpener, DisconnectResult, OverviewItem, Service, ServiceError, SystemBrowser,
 };
 use serde::Serialize;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::fs::File;
+use std::io::Read;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_dialog::DialogExt;
 
-const SAMPLES: [(&str, &str); 4] = [
-    ("A", "Personal"),
-    ("B", "Trabajo"),
-    ("C", "Compras"),
-    ("D", "Boletines"),
+/// Google's file is well under 1 KiB.
+const MAX_CLIENT_FILE: u64 = 64 * 1024;
+
+/// The only pages the window may open.
+const PAGES: [(&str, &str); 3] = [
+    (
+        "project",
+        "https://console.cloud.google.com/auth/overview/personal",
+    ),
+    (
+        "api",
+        "https://console.cloud.google.com/apis/library/gmail.googleapis.com",
+    ),
+    ("connections", "https://myaccount.google.com/connections"),
 ];
-/// Slow on purpose, so an interruption can be tried by hand.
-const PAGE_INTERVAL: Duration = Duration::from_secs(4);
-
-struct Desktop {
-    engine: Engine,
-    wake: Sender<()>,
-}
 
 #[derive(Serialize)]
-struct Item {
-    account: AccountInfo,
-    report: Report,
-    published: Option<Report>,
-}
-
-/// Categorical code for the window. It never carries paths or account data.
-fn code(error: EngineError) -> &'static str {
-    match error {
-        EngineError::Denied => "denied",
-        EngineError::Stale | EngineError::Conflict => "changed",
-        _ => "storage",
-    }
+struct Overview {
+    items: Vec<OverviewItem>,
+    authorizing: bool,
 }
 
 #[tauri::command(async)]
-fn overview(app: State<'_, Desktop>) -> Result<Vec<Item>, &'static str> {
-    let engine = &app.engine;
-    let owner = engine.owner_access();
-    let items = engine.accounts(&owner).and_then(|accounts| {
-        accounts
-            .into_iter()
-            .map(|account| {
-                Ok(Item {
-                    report: engine.report(&owner, &account.id)?,
-                    published: engine.published(&owner, &account.id)?,
-                    account,
-                })
-            })
-            .collect()
-    });
-    items.map_err(code)
-}
-
-#[tauri::command(async)]
-fn setup_sample(app: State<'_, Desktop>) -> Result<(), &'static str> {
-    let result = ensure_samples(&app.engine).map_err(code);
-    // Also after a failure: some accounts may have started.
-    let _ = app.wake.send(());
-    result
-}
-
-fn ensure_samples(engine: &Engine) -> Result<(), EngineError> {
-    SAMPLES.iter().try_for_each(|(id, name)| {
-        engine.ensure_started(id, name, "synthetic", "sample", SAMPLE_CUTOFF)
+fn overview(service: State<'_, Service>) -> Result<Overview, ServiceError> {
+    Ok(Overview {
+        items: service.overview()?,
+        authorizing: service.authorizing(),
     })
 }
 
 #[tauri::command(async)]
-fn start(app: State<'_, Desktop>, account: &str, request: &str) -> Result<(), &'static str> {
-    app.engine
-        .start_inventory(account, request, SAMPLE_CUTOFF)
-        .map_err(code)?;
-    let _ = app.wake.send(());
-    Ok(())
+fn setup_sample(service: State<'_, Service>) -> Result<(), ServiceError> {
+    service.add_samples()
 }
 
 #[tauri::command(async)]
-fn pause(app: State<'_, Desktop>, account: &str) -> Result<(), &'static str> {
-    app.engine.pause(account).map(drop).map_err(code)
+fn remove_samples(service: State<'_, Service>) -> Result<(), ServiceError> {
+    service.remove_samples()
+}
+
+/// The file holds a secret, so it is chosen and read here, never in the window.
+/// Returns false if the user closed the file dialog.
+#[tauri::command(async)]
+fn add_gmail(
+    app: AppHandle,
+    service: State<'_, Service>,
+    account: Option<&str>,
+) -> Result<bool, ServiceError> {
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Elige el archivo descargado de Google")
+        .add_filter("Archivo de Google (.json)", &["json"])
+        .blocking_pick_file();
+    let Some(picked) = picked else {
+        return Ok(false);
+    };
+    let path = picked
+        .into_path()
+        .map_err(|_| ServiceError::InvalidClientFile)?;
+    let mut file = Vec::new();
+    File::open(path)
+        .and_then(|source| source.take(MAX_CLIENT_FILE).read_to_end(&mut file))
+        .map_err(|_| ServiceError::InvalidClientFile)?;
+    let added = service.add_gmail(&file, account);
+    // The browser is in front, or the window was closed meanwhile.
+    show(&app);
+    added.map(|_| true)
 }
 
 #[tauri::command(async)]
-fn resume(app: State<'_, Desktop>, account: &str) -> Result<(), &'static str> {
-    app.engine.resume(account).map_err(code)?;
-    let _ = app.wake.send(());
-    Ok(())
+fn cancel_gmail(service: State<'_, Service>) -> Result<(), ServiceError> {
+    service.cancel_authorization()
+}
+
+#[tauri::command(async)]
+fn open_page(page: &str) -> Result<(), ServiceError> {
+    let (_, url) = PAGES
+        .iter()
+        .find(|(name, _)| *name == page)
+        .ok_or(ServiceError::Invalid)?;
+    SystemBrowser.open(url)
+}
+
+#[tauri::command(async)]
+fn start(service: State<'_, Service>, account: &str, request: &str) -> Result<(), ServiceError> {
+    service.start(account, request)
+}
+
+#[tauri::command(async)]
+fn pause(service: State<'_, Service>, account: &str) -> Result<(), ServiceError> {
+    service.pause(account)
+}
+
+#[tauri::command(async)]
+fn resume(service: State<'_, Service>, account: &str) -> Result<(), ServiceError> {
+    service.resume(account)
+}
+
+#[tauri::command(async)]
+fn disconnect(
+    service: State<'_, Service>,
+    account: &str,
+) -> Result<DisconnectResult, ServiceError> {
+    service.disconnect(account)
+}
+
+/// Whether Google revoked the access, or null if it cannot be known.
+#[tauri::command(async)]
+fn delete_data(service: State<'_, Service>, account: &str) -> Result<Option<bool>, ServiceError> {
+    service.delete_local_data(account)
 }
 
 #[tauri::command]
 fn quit(app: AppHandle) {
     app.exit(0);
-}
-
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
-}
-
-/// Reads one page of every account per round and sleeps when nothing is left.
-fn work(engine: Engine, wake: Receiver<()>) {
-    let owner = engine.owner_access();
-    let mut failures: u32 = 0;
-    loop {
-        let accounts = engine.accounts(&owner);
-        // A storage error may be temporary, so it also asks for another round.
-        let mut failed = matches!(&accounts, Err(EngineError::Storage(_)));
-        let mut pending = accounts.is_err();
-        for account in accounts.unwrap_or_default() {
-            let mut provider = SyntheticProvider::csv(&account.id);
-            pending |= match engine.step_with_clock(&account.id, &mut provider, now) {
-                Ok(report) => matches!(report.status.as_str(), "pending" | "partial" | "waiting"),
-                Err(error) => {
-                    let storage = matches!(error, EngineError::Storage(_));
-                    failed |= storage;
-                    storage
-                }
-            };
-        }
-        if failed {
-            failures = failures.saturating_add(1);
-        } else {
-            failures = 0;
-        }
-        let woken = if failed {
-            wake.recv_timeout(storage_retry_delay(failures))
-        } else if pending {
-            wake.recv_timeout(PAGE_INTERVAL)
-        } else {
-            wake.recv().map_err(|_| RecvTimeoutError::Disconnected)
-        };
-        if woken == Err(RecvTimeoutError::Disconnected) {
-            return;
-        }
-    }
 }
 
 /// Shows the window, creating it if needed. Closing it frees the web view.
@@ -200,25 +188,29 @@ fn main() {
     tauri::Builder::default()
         // First, so that a second launch ends before touching the store.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             overview,
             setup_sample,
+            remove_samples,
+            add_gmail,
+            cancel_gmail,
+            open_page,
             start,
             pause,
             resume,
+            disconnect,
+            delete_data,
             quit
         ])
         .setup(|app| {
-            let engine = Engine::open(app.path().app_local_data_dir()?.join("mailherd.sqlite"))?;
-            engine.recover()?;
-            if !engine.accounts(&engine.owner_access())?.is_empty() {
-                // Completes a setup that a closed process left halfway.
-                ensure_samples(&engine)?;
-            }
-            let worker = engine.handle()?;
-            let (wake, wakes) = channel();
-            app.manage(Desktop { engine, wake });
-            std::thread::spawn(move || work(worker, wakes));
+            let data = app.path().app_local_data_dir()?;
+            let service = Service::production(
+                Engine::open(data.join("mailherd.sqlite"))?,
+                data.join("credentials"),
+            );
+            service.startup()?;
+            app.manage(service);
             tray(app.handle())?;
             show(app.handle());
             Ok(())

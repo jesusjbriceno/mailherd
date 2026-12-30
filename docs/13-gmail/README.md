@@ -1,6 +1,6 @@
 # Conectar tus cuentas de Gmail
 
-**Borrador.** MailHerd todavía no conecta con Gmail. Esta guía describe el recorrido previsto y falta ensayarla con una cuenta real.
+**Borrador.** La conexión con Gmail está construida, pero falta ensayarla con una cuenta real y no hay ninguna versión publicada.
 
 Google exige revisar las aplicaciones públicas que leen el correo. Para que puedas usar MailHerd sin esperar a esa revisión, cada persona crea su propio acceso en el **modo personal** de Google. Es un acceso tuyo, y solo funciona con la cuenta que lo crea.
 
@@ -11,12 +11,12 @@ Google exige revisar las aplicaciones públicas que leen el correo. Para que pue
 
 ## Pasos para cada cuenta
 
-1. En MailHerd, elige **Añadir cuenta de Gmail**. El asistente abrirá las páginas de Google en tu navegador.
+1. En MailHerd, elige **Añadir cuenta de Gmail**. Sus botones abren las páginas de Google en tu navegador.
 2. Comprueba arriba a la derecha que has entrado con la cuenta que quieres conectar.
 3. En la [página de modo personal](https://console.cloud.google.com/auth/overview/personal), deja que Google cree un proyecto nuevo y elige **Aplicación de escritorio**.
 4. Descarga el archivo con los datos del cliente. No lo compartas ni lo subas a ningún sitio.
 5. Activa la **API de Gmail** en ese mismo proyecto.
-6. Vuelve a MailHerd e importa el archivo.
+6. Vuelve a MailHerd y pulsa **Elegir archivo y conectar**.
 7. Autoriza el acceso en el navegador. MailHerd pedirá ver metadatos, como remitente, fecha y etiquetas. No pedirá leer el contenido ni modificar el correo.
 
 Después puedes borrar el archivo descargado. MailHerd guardará lo necesario con la protección de tu usuario del sistema.

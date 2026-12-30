@@ -9,7 +9,7 @@
 
 MailHerd es un proyecto de software libre para organizar varios buzones desde tu equipo y seguir usando tu cliente de correo habitual. Prevé integrar Gmail, Outlook e IMAP y funcionar sin servicios de IA.
 
-**En fase de diseño.** Hay documentación, recursos gráficos y un [ensayo de persistencia con datos sintéticos](docs/05-technology/mediciones.md). El [prototipo de escritorio](docs/11-environment/README.md) hace el inventario de cuatro cuentas inventadas. Aún no hay un servicio desplegado ni conexión a cuentas. El primer hito será una aplicación de escritorio instalable que haga un inventario de solo lectura de tus cuentas de Gmail. Empezará por Windows con [Rust y Tauri](docs/adr/0003-aplicacion-de-escritorio.md). Todavía no hay versiones para descargar.
+**En fase de diseño.** Hay documentación, recursos gráficos y un [ensayo de persistencia con datos sintéticos](docs/05-technology/mediciones.md). El [prototipo de escritorio](docs/11-environment/README.md) hace el inventario de cuatro cuentas inventadas. La conexión de solo lectura con Gmail está construida y probada contra un servidor simulado, nunca con una cuenta real. El primer hito será una aplicación de escritorio instalable que haga un inventario de solo lectura de tus cuentas de Gmail. Empezará por Windows con [Rust y Tauri](docs/adr/0003-aplicacion-de-escritorio.md). Todavía no hay versiones para descargar.
 
 **Prueba el [prototipo de interfaz](docs/09-interface/README.md).** Abre [index.html](docs/09-interface/index.html) desde el clon local para explorar dos cuentas simuladas, revisar propuestas y editar reglas. Al recargar se reinicia la demo.
 

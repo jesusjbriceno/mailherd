@@ -4,9 +4,15 @@ use std::{fs, path::Path};
 const COMMANDS: &[&str] = &[
     "overview",
     "setup_sample",
+    "remove_samples",
+    "add_gmail",
+    "cancel_gmail",
+    "open_page",
     "start",
     "pause",
     "resume",
+    "disconnect",
+    "delete_data",
     "quit",
 ];
 

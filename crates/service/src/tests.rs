@@ -1379,10 +1379,12 @@ fn cancel_during_exchange(service: &Service, connector: &FakeConnector, reconnec
     thread::scope(|scope| {
         let adding = scope.spawn(|| service.add_gmail(b"owner@example.com|late", reconnect));
         rx.recv_timeout(Duration::from_secs(2)).expect("started");
+        assert!(service.authorizing());
         service.cancel_authorization().expect("cancel");
         let error = adding.join().expect("thread").expect_err("cancelled");
         assert_eq!(error, ServiceError::Cancelled);
     });
+    assert!(!service.authorizing());
 }
 
 #[test]
@@ -1546,4 +1548,24 @@ fn a_token_rotated_while_pausing_is_still_saved() {
     assert!(paused.load(Ordering::SeqCst));
     assert!(plan.rotate_done.load(Ordering::SeqCst));
     assert!(plan.rotate_result.load(Ordering::SeqCst));
+}
+
+#[test]
+fn removing_the_samples_keeps_gmail_and_survives_a_restart() {
+    let dir = TempDir::new();
+    let connector = FakeConnector::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let service = service_with(engine, &dir, &connector, &FakeBrowser::new());
+    service.add_samples().expect("samples");
+    let account = service.add_gmail(b"owner@example.com", None).expect("add");
+    assert_eq!(service.overview().expect("overview").len(), 5);
+    service.remove_samples().expect("remove");
+    drop(service);
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let service = service_with(engine, &dir, &connector, &FakeBrowser::new());
+    service.startup().expect("startup");
+    let left = service.overview().expect("overview");
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].account.id, account.id);
+    assert!(connector.revoke_calls().is_empty());
 }

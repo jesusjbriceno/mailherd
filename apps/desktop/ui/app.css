@@ -11,4 +11,14 @@ progress { width: 100%; height: 12px; margin-top: 14px; accent-color: var(--cora
 .start { max-width: 620px; margin: 6vh auto; text-align: center; }
 .start img { width: 130px; margin: auto; display: block; }
 .start p { margin: 12px 0 22px; }
+.grid h2 { font-size: 18px; }
+#toast .btn { margin-top: 10px; display: inline-flex; background: var(--card); color: var(--fg); }
+.start .row { justify-content: center; }
+.title .row { margin-top: 14px; }
+.connect { margin-bottom: 19px; }
+.connect ol { padding-left: 22px; }
+.connect li { margin-top: 12px; }
+.connect li .btn { display: inline-flex; margin: 6px 0 0; }
+#confirm { max-width: 460px; color: var(--fg); overflow-wrap: anywhere; }
+#confirm::backdrop { background: rgb(36 43 70 / .55); }
 @media (max-width: 760px) { .grid { grid-template-columns: minmax(0, 1fr); } }

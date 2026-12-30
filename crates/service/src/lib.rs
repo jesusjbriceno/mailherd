@@ -313,6 +313,16 @@ impl Service {
         }
     }
 
+    /// All at once: start-up completes a sample that is only partly there.
+    pub fn remove_samples(&self) -> Result<(), ServiceError> {
+        for item in self.overview()? {
+            if item.account.provider == SAMPLE_PROVIDER {
+                self.delete_local_data(&item.account.id)?;
+            }
+        }
+        Ok(())
+    }
+
     fn ensure_sample(&self, id: &str, name: &str) -> Result<(), ServiceError> {
         let result = self
             .inner
@@ -491,6 +501,12 @@ impl Service {
             .start_inventory(id, &inner.next_request_id(), now_ms())
             .map_err(map_engine)?;
         self.spawn_worker_for(&self.account_info(id)?)
+    }
+
+    /// True while the user is authorising an account in the browser.
+    pub fn authorizing(&self) -> bool {
+        let pending = self.inner.pending.lock();
+        pending.unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
     pub fn cancel_authorization(&self) -> Result<(), ServiceError> {

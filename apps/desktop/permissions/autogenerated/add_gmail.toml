@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-add-gmail"
+description = "Enables the add_gmail command without any pre-configured scope."
+commands.allow = ["add_gmail"]
+
+[[permission]]
+identifier = "deny-add-gmail"
+description = "Denies the add_gmail command without any pre-configured scope."
+commands.deny = ["add_gmail"]
