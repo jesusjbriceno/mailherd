@@ -1,6 +1,6 @@
 # Conectar tus cuentas de Gmail
 
-**Borrador.** La conexión con Gmail está construida, pero falta ensayarla con una cuenta real y no hay ninguna versión publicada.
+**Borrador.** Una primera cuenta real ya ha conectado y ha empezado su inventario. Falta comprobar un inventario completo y la retirada del acceso. No hay ninguna versión publicada.
 
 Google exige revisar las aplicaciones públicas que leen el correo. Para que puedas usar MailHerd sin esperar a esa revisión, cada persona crea su propio acceso en el **modo personal** de Google. Es un acceso tuyo, y solo funciona con la cuenta que lo crea.
 
@@ -41,7 +41,8 @@ Desconecta la cuenta en MailHerd y elimina el permiso en [tu cuenta de Google](h
 
 ## Qué falta comprobar
 
-- El recorrido completo en modo personal, incluida la activación de la API.
+- Un inventario completo y la retirada del permiso al desconectar.
+- Si los mensajes leídos y sin leer coinciden con los de Gmail.
 - Qué partes del archivo son necesarias y cómo se protegen en cada sistema.
 - El límite de Google sobre copias permanentes de datos y su efecto en los informes guardados.
 
