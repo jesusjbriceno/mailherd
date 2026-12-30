@@ -156,6 +156,13 @@ test('budget is shared by different failures and survives a rebuild', () => {
   s.step({ error: true })
   assert.equal(s.step({ fault: 'disk' }).status, 'paused')
 })
+test('confirming page one again after a rebuild is not progress', () => {
+  const s = start()
+  for (let i = 0; i < 1000 && s.report('owner').status !== 'paused'; i++)
+    s.step({ fault: s.report('owner').processed ? 'expired' : undefined })
+  assert.equal(s.report('owner').status, 'paused')
+  assert.equal(s.calls.filter(c => c.operation === 'list').length, 6)
+})
 test('repeated pages do not refill the budget', () => {
   const s = first()
   s.step({ error: true })

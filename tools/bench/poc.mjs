@@ -19,7 +19,7 @@ export function createInventory(account = 'A', rows = fixture.filter(m => m.acco
   let published = null
   const fresh = (status, retries = 0) => ({ run: ++runs, version: 0, records: new Map(), excluded: new Set(),
     receipts: new Map(), cursor: 'start', offset: 0, seen: new Set(), held: null,
-    status, retries, retryAt: null, total: null })
+    status, retries, best: 0, retryAt: null, total: null })
   let state = fresh('reconnect')
 
   function summary() {
@@ -76,14 +76,14 @@ export function createInventory(account = 'A', rows = fixture.filter(m => m.acco
     const done = last || (!empty && from == null && offset >= rows.length)
     return { records, offset, next: done ? null : next ?? 'page-' + offset + '-' + work.version }
   }
-  // The budget belongs to the inventory: a rebuild keeps it and only new messages reset it.
+  // The budget belongs to the inventory: a rebuild keeps it and only going past the best count resets it.
   function fail(work, failure) {
     if (!current(work)) return 'obsolete'
     if (failure === 'revoked') return revoke()
     const [phase, cause] = { quota: ['list', 'quota'], expired: ['list', 'cursor-expired'],
       interrupted: ['get', 'interrupted'], storage: ['commit', 'storage'] }[failure]
     const retries = state.retries + 1
-    if (failure === 'expired') state = fresh('partial')
+    if (failure === 'expired') state = { ...fresh('partial'), best: state.best }
     state.retries = retries
     if (retries > maxRetries) return stop('paused', phase, 'retry-limit')
     if (failure === 'quota') state.retryAt = now + 1000 * retries
@@ -104,11 +104,12 @@ export function createInventory(account = 'A', rows = fixture.filter(m => m.acco
       else draft.records.set(m.id, m)
     }
     if (fault === 'disk') return fail(work, 'storage')
-    const news = draft.records.size + draft.excluded.size > state.records.size + state.excluded.size
+    const confirmed = draft.records.size + draft.excluded.size
     const saved = { version: state.version + 1, digest }
     draft.receipts.set(work.version, saved)
     state = { ...draft, version: saved.version, cursor: batch.next, offset: batch.offset, held: null,
-      status: batch.next === null ? 'complete' : 'partial', retries: news ? 0 : state.retries,
+      status: batch.next === null ? 'complete' : 'partial', retries: confirmed > state.best ? 0 : state.retries,
+      best: Math.max(confirmed, state.best),
       retryAt: null, total: batch.total }
     if (batch.next === null) published = summary()
     return saved

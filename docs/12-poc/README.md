@@ -35,7 +35,7 @@ Crear una instancia por cuenta. Reiniciar entre escenarios. El proveedor fictici
 - **SYN-01 y SYN-02.** Con páginas 1, 1, 2 se conservan doce mensajes únicos. Si falla la tercera lectura de la segunda página, conservar seis y reintentar desde la posición seis. Una página repetida con continuación nueva se distingue de un bucle de una o varias páginas.
 - **ANA-01, MSG-01 y NFR-01.** A completa tiene once hilos, cuatro mensajes sin leer, tres remitentes con cuatro mensajes cada uno y seis mensajes por mes. Once tamaños estimados suman 11 264 bytes y falta uno. Un estado de lectura ausente se cuenta como desconocido. Un mensaje posterior al corte se excluye y se cuenta aparte. Una cuenta autorizada sin mensajes termina con cero. No se requieren agentes ni IA.
 - **SEC-01 y SEC-02.** El registro interno de pruebas solo muestra listado y lectura de metadatos con From. Las banderas originales se conservan. Ante una interrupción el diagnóstico contiene fase y causa categorizada.
-- **Reintentos.** Se admiten dos por inventario, sea cual sea el fallo. La reconstrucción tras una caducidad no los repone. Solo lo hace confirmar mensajes nuevos. Al agotarse, el trabajo queda en pausa. Las esperas de uno y dos segundos por cuota y la reserva de treinta segundos son parámetros del ensayo.
+- **Reintentos.** Se admiten dos por inventario, sea cual sea el fallo. La reconstrucción tras una caducidad no los repone. Solo lo hace superar el mayor número de mensajes confirmados en ese inventario, de modo que repetir la primera página no cuenta como avance. Al agotarse, el trabajo queda en pausa. Las esperas de uno y dos segundos por cuota y la reserva de treinta segundos son parámetros del ensayo.
 
 ## Criterio de entrega al backend
 
