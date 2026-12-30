@@ -54,6 +54,8 @@ Probado en Windows 11 Pro con la [aplicación](../../apps/desktop/src/main.rs) c
 
 Es una medida por caso, con datos sintéticos. Las cifras de Electron son de Linux y usan otra métrica, por lo que no se comparan de forma directa.
 
+Ese mismo día, Smart App Control bloqueó también la aplicación en una compilación posterior, con cambios menores en el motor. La tabla corresponde a la compilación anterior. Sin firma, que el programa se ejecute depende de cada compilación.
+
 El bloqueo no depende de Tauri. Afecta a cualquier instalador sin firma, así que la firma es un requisito de la primera versión pública. La vía preferida es un paquete MSIX firmado por Microsoft Store, aún sin comprobar con esta aplicación. No se debe desactivar Smart App Control para probar. La actualización y la desinstalación se ensayan en Windows Sandbox.
 
 ## Referencias
