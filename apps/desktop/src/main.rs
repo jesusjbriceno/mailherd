@@ -109,13 +109,15 @@ fn now() -> i64 {
 fn work(engine: Engine, wake: Receiver<()>) {
     let owner = engine.owner_access();
     loop {
-        let mut pending = false;
-        for account in engine.accounts(&owner).unwrap_or_default() {
+        let accounts = engine.accounts(&owner);
+        // A storage error may be temporary, so it also asks for another round.
+        let mut pending = accounts.is_err();
+        for account in accounts.unwrap_or_default() {
             let mut provider = SyntheticProvider::csv(&account.id);
-            // Failures are recorded by the engine and shown in the report.
-            if let Ok(report) = engine.step(&account.id, &mut provider, now()) {
-                pending |= matches!(report.status.as_str(), "pending" | "partial" | "waiting");
-            }
+            pending |= match engine.step(&account.id, &mut provider, now()) {
+                Ok(report) => matches!(report.status.as_str(), "pending" | "partial" | "waiting"),
+                Err(error) => matches!(error, EngineError::Storage(_)),
+            };
         }
         let woken = if pending {
             wake.recv_timeout(PAGE_INTERVAL)
