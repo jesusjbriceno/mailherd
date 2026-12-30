@@ -14,6 +14,19 @@ Propuesta inicial de un recorrido activo por cuenta y de un escritor por base lo
 | Pausado | Pendiente o cancelado | Mantener solo el progreso confirmado. Reanudar exige autorización vigente. |
 | Completado, cancelado o fallido | Ninguna | Conservar el resultado y la causa según retención. Una nueva ejecución recibe otra identidad. |
 
+El modelo de [MH-P14](../12-poc/README.md) usa menos estados.
+
+| Modelo | Estado del diseño |
+| --- | --- |
+| pending | Pendiente |
+| partial | En curso o pendiente del siguiente lote |
+| waiting | En espera |
+| paused | Pausado |
+| complete, failed | Completado, fallido |
+| reconnect | Pausado, con la cuenta en Reautorizar |
+
+La cancelación no está representada en el modelo.
+
 Un trabajador renueva su reserva antes de vencer si sigue autorizado. Al caducar, el coordinador devuelve el trabajo a pendiente de forma condicional e invalida la reserva anterior. El siguiente trabajador recibe un número superior. Ni un cambio de hora ni un reintento deben reutilizar números. Pausar, cancelar y desconectar invalidan inmediatamente la reserva en el almacén.
 
 ## Recorrido de una página
@@ -73,21 +86,21 @@ En una actualización incremental, partir de la última revisión publicada. Man
 
 ## Ensayos que debe cubrir MH-P14
 
-Usar los [casos de aceptación](../01-product/aceptacion.md), las [pruebas de seguridad](../04-security/pruebas.md) y el inventario sintético. Repetir con reloj, transporte y almacén controlados. La siguiente matriz describe pruebas pendientes.
+Usar los [casos de aceptación](../01-product/aceptacion.md), las [pruebas de seguridad](../04-security/pruebas.md) y el inventario sintético. Repetir con reloj, transporte y almacén controlados. La última columna indica la prueba del [modelo en memoria](../12-poc/README.md) que cubre cada fila. Ninguna acredita durabilidad ni concurrencia real. Esas garantías corresponden al motor.
 
-| Prueba | Estímulo | Resultado observable | Referencia |
-| --- | --- | --- | --- |
-| ARQ-01 | Pedir m01 de B desde A con caché caliente | Denegación previa al proveedor, sin datos de B | ACC-01, T02 |
-| ARQ-02 | Interrumpir antes de confirmar la segunda página y reiniciar | Seis confirmados, después doce únicos | SYN-02, T07 |
-| ARQ-03 | Perder la respuesta de confirmación y repetir el mismo lote | Un recibo y una transición de versión, recuento idéntico | SYN-01 |
-| ARQ-04 | Caducar la reserva, adjudicarla de nuevo y entregar el resultado antiguo | Solo avanza el propietario vigente | AUT-01 |
-| ARQ-05 | Forzar ambos órdenes entre desconexión y confirmación de página 2 | Seis o doce según el orden de confirmación, sin más consultas | PRV-01, T03 |
-| ARQ-06 | Entregar página vacía con continuación y luego fin sin registros | Se visita la continuación y termina con cero | ANA-01 |
-| ARQ-07 | Omitir fecha y tamaño de m12 y repetir un evento de lectura | Cobertura parcial, tamaño desconocido y recuento sin doble ajuste | MSG-01, ANA-01 |
-| ARQ-08 | Interrumpir reconstrucción por cursor inválido durante una baja aparente | Última revisión completa intacta, sin baja inferida | SYN-02, PRV-03 |
-| ARQ-09 | Simular saturación en A con trabajo elegible en B y reloj fijo | B avanza y A respeta el instante de reintento | ACC-02, T07 |
-| ARQ-10 | Ejecutar sin IA ni agentes y revisar solicitudes y trazas de error | Solo metadatos permitidos, sin secretos ni escrituras | SEC-01, SEC-02, NFR-01 |
-| ARQ-11 | Agotar disco en la actualización de posición y luego recuperar | Ninguna fila del lote fallido visible sin su posición | SYN-02, T07 |
-| ARQ-12 | Restaurar en aislamiento y repetir perfiles de carga | Sin reactivar bajas ni tareas, medidas separadas por perfil | NFR-02, NFR-03, T09 |
+| Prueba | Estímulo | Resultado observable | Referencia | Prueba del modelo |
+| --- | --- | --- | --- | --- |
+| ARQ-01 | Pedir m01 de B desde A con caché caliente | Denegación previa al proveedor, sin datos de B | ACC-01, T02 | ACC-01 ARQ-01, sin caché |
+| ARQ-02 | Interrumpir antes de confirmar la segunda página y reiniciar | Seis confirmados, después doce únicos | SYN-02, T07 | Pendiente, necesita reiniciar un proceso real |
+| ARQ-03 | Perder la respuesta de confirmación y repetir el mismo lote | Un recibo y una transición de versión, recuento idéntico | SYN-01 | ARQ-03 |
+| ARQ-04 | Caducar la reserva, adjudicarla de nuevo y entregar el resultado antiguo | Solo avanza el propietario vigente | AUT-01 | ARQ-04 |
+| ARQ-05 | Forzar ambos órdenes entre desconexión y confirmación de página 2 | Seis o doce según el orden de confirmación, sin más consultas | PRV-01, T03 | ARQ-05 |
+| ARQ-06 | Entregar página vacía con continuación y luego fin sin registros | Se visita la continuación y termina con cero | ANA-01 | ARQ-06 |
+| ARQ-07 | Omitir fecha y tamaño de m12 y repetir un evento de lectura | Cobertura parcial, tamaño desconocido y recuento sin doble ajuste | MSG-01, ANA-01 | ARQ-07 |
+| ARQ-08 | Interrumpir reconstrucción por cursor inválido durante una baja aparente | Última revisión completa intacta, sin baja inferida | SYN-02, PRV-03 | ARQ-08 |
+| ARQ-09 | Simular saturación en A con trabajo elegible en B y reloj fijo | B avanza y A respeta el instante de reintento | ACC-02, T07 | ARQ-09 |
+| ARQ-10 | Ejecutar sin IA ni agentes y revisar solicitudes y trazas de error | Solo metadatos permitidos, sin secretos ni escrituras | SEC-01, SEC-02, NFR-01 | SEC-01 y SEC-02 |
+| ARQ-11 | Agotar disco en la actualización de posición y luego recuperar | Ninguna fila del lote fallido visible sin su posición | SYN-02, T07 | ARQ-11, sin disco real |
+| ARQ-12 | Restaurar en aislamiento y repetir perfiles de carga | Sin reactivar bajas ni tareas, medidas separadas por perfil | NFR-02, NFR-03, T09 | Pendiente |
 
 La [medición de MH-P07](../05-technology/mediciones.md) confirma una reversión controlada y la repetición de filas idénticas en un laboratorio. Los fallos abruptos, carreras y cambios incrementales requieren ensayos adicionales.
