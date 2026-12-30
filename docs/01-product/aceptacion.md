@@ -85,7 +85,7 @@ Registrar por ID la revisión evaluada, resultado observado, estado y evidencia 
 
 ### INS-01
 
-- **Preparación y acción.** Con un usuario sin permisos de administrador, instalar, cerrar tras los primeros seis mensajes, reabrir, actualizar y desinstalar.
+- **Preparación y acción.** Con un usuario sin permisos de administrador, instalar, salir por completo de la aplicación tras los primeros seis mensajes, reabrir, actualizar y desinstalar. Cerrar solo la ventana no vale para este caso, porque el inventario continúa en la bandeja. Comprobar aparte que lo hace.
 - **Resultado esperado.** Termina con doce mensajes. La actualización conserva los datos. La desinstalación retira la aplicación y permite decidir si se borran los datos.
 - **Fallo.** Hace falta instalar otro programa, abrir una terminal o se pierden datos confirmados.
 

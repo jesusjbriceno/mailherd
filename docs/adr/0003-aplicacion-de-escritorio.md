@@ -36,7 +36,7 @@ Tauri genera instaladores EXE y MSI. Microsoft Store exige que estos formatos ll
 
 ## Condición y revisión
 
-El ensayo usa datos sintéticos y cuatro cuentas ficticias. Debe instalarse sin permisos de administrador, cerrar a mitad del inventario, reabrir y terminar con doce mensajes, actualizarse conservando los datos y desinstalarse. Si falla algo esencial sin solución razonable, volver a comparar con Electron. Revisar también si la interfaz diverge entre sistemas o si la distribución firmada resulta inviable.
+El ensayo usa datos sintéticos y cuatro cuentas ficticias. Debe instalarse sin permisos de administrador, terminar por completo el proceso a mitad del inventario, reabrir y terminar con doce mensajes, actualizarse conservando los datos y desinstalarse. Si falla algo esencial sin solución razonable, volver a comparar con Electron. Revisar también si la interfaz diverge entre sistemas o si la distribución firmada resulta inviable.
 
 ## Referencias
 

@@ -34,7 +34,7 @@ Entregar una aplicación instalable con inventario de solo lectura para una o va
 
 - Con 12 mensajes sintéticos de tres remitentes en dos páginas, los totales por remitente suman 12. Repetir una página no duplica filas.
 - Si falla la segunda página, el informe indica resultado parcial. Al reanudar con los mismos datos, el total coincide con una ejecución limpia.
-- La aplicación se instala sin permisos de administrador ni herramientas de desarrollo. Al cerrarla a mitad del inventario y volver a abrirla, termina con los mismos doce mensajes.
+- La aplicación se instala sin permisos de administrador ni herramientas de desarrollo. Al salir por completo a mitad del inventario y volver a abrirla, termina con los mismos doce mensajes.
 - Un permiso revocado interrumpe el acceso y devuelve un diagnóstico sin credenciales.
 - La traza de pruebas registra cero escrituras en el buzón y cero llamadas a modelos de IA. Los mensajes no cambian de estado.
 - El informe separa resultados observados de estimaciones. Un campo ausente se muestra como desconocido.
