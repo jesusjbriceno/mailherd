@@ -22,11 +22,11 @@ Las versiones son objetivos de planificación. No se ha publicado una versión f
 | MH-P15 | Revisión independiente de MH-P00 a MH-P14 | Completada |
 | MH-P16 | [Aplicación de escritorio](docs/adr/0003-aplicacion-de-escritorio.md) y [acceso a Gmail](docs/13-gmail/README.md) | Decisión condicionada y borrador |
 | MH-P17 | [Motor en Rust](crates/engine/src/lib.rs) y [prototipo de escritorio](apps/desktop/src/main.rs) | Recuperación, actualización y desinstalación probadas en Windows. Falta la firma |
-| MH-P18 | [Conexión con Gmail de solo lectura](crates/service/src/lib.rs) y sus pantallas | Probada con un servidor simulado. Faltan Windows y una cuenta real |
+| MH-P18 | [Conexión con Gmail de solo lectura](crates/service/src/lib.rs) y sus pantallas | Probada en Windows sin cuentas reales. Falta el ensayo con una |
 
 ## Próxima tarea
 
-Probar en Windows la conexión con Gmail y, después, hacer el primer ensayo autorizado con una cuenta. Comprobar un paquete MSIX cuando esté disponible la cuenta de Microsoft Store.
+Hacer el primer ensayo autorizado de la conexión con Gmail, con una sola cuenta. Comprobar un paquete MSIX cuando esté disponible la cuenta de Microsoft Store.
 
 ## Hitos funcionales tentativos
 

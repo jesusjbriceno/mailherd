@@ -72,6 +72,14 @@ Probado en Windows Sandbox con los instaladores 0.1.0 y 0.1.1 de la misma revisi
 
 El entorno aislado permitió ejecutar los instaladores sin firma. No demuestra que funcionen en un equipo con Smart App Control ni sustituye la prueba del paquete firmado. La memoria no se volvió a medir en esta compilación.
 
+La versión 0.1.3, con la conexión a Gmail, superó el mismo recorrido desde la 0.1.0. Sin red y con un acceso ficticio, también se comprobó que:
+
+- pasan 162 pruebas del motor, del conector, de la autorización y de las credenciales, incluida la protección con el sistema de Windows,
+- el archivo de Google se elige con el selector del sistema,
+- durante la autorización se abre un único puerto en 127.0.0.1, que se cierra al cancelar sin dejar credenciales.
+
+La autorización completa con Google sigue pendiente de una cuenta real.
+
 ## Referencias
 
 - [Instaladores de Tauri para Windows](https://v2.tauri.app/distribute/windows-installer/) · [Tauri y Microsoft Store](https://v2.tauri.app/distribute/microsoft-store/) · [Versiones del navegador integrado](https://v2.tauri.app/reference/webview-versions/)
