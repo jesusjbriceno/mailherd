@@ -7,6 +7,8 @@ use serde_json::{Map, Value};
 use std::fmt;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,6 +25,7 @@ const MAX_CLIENT_FILE_BYTES: usize = 64 * 1024;
 const MAX_OAUTH_RESPONSE_BYTES: u64 = 64 * 1024;
 const MAX_CALLBACK_REQUEST_BYTES: usize = 8 * 1024;
 const PER_CONNECTION_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_CALLBACK_HANDLERS: usize = 8;
 const RENEW_MARGIN_MS: u64 = 60_000;
 const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const REPLY_HTML: &str = "<!doctype html><html lang=\"es\"><head><meta charset=\"utf-8\"><title>MailHerd</title></head><body><p>Ya puedes volver a MailHerd.</p></body></html>";
@@ -94,7 +97,7 @@ pub enum OAuthError {
     #[error("authorization cancelled")]
     Cancelled,
     #[error("scope mismatch")]
-    ScopeMismatch,
+    ScopeMismatch { revoked: bool },
     #[error("access revoked")]
     Revoked,
     #[error("oauth client rejected")]
@@ -227,6 +230,19 @@ impl ClientConfig {
         client
     }
 
+    /// Builds a production client from stored credential fields.
+    pub fn from_parts(
+        client_id: impl Into<String>,
+        client_secret: impl Into<String>,
+    ) -> ClientConfig {
+        ClientConfig {
+            client_id: client_id.into(),
+            client_secret: Secret::new(client_secret),
+            agent: build_agent(true),
+            origin: Origin::Production,
+        }
+    }
+
     pub fn client_id(&self) -> &str {
         &self.client_id
     }
@@ -249,8 +265,8 @@ impl ClientConfig {
         }
     }
 
-    fn revoke_best_effort(&self, token: &Secret) {
-        let _ = self.revoke(token);
+    fn revoke_best_effort(&self, token: &Secret) -> bool {
+        self.revoke(token).is_ok()
     }
 
     fn post_form(
@@ -309,8 +325,8 @@ impl ClientConfig {
         };
         if object.get("scope").and_then(Value::as_str) != Some(SCOPE) {
             let token = refresh_candidate.as_ref().unwrap_or(&access);
-            self.revoke_best_effort(token);
-            return Err(OAuthError::ScopeMismatch);
+            let revoked = self.revoke_best_effort(token);
+            return Err(OAuthError::ScopeMismatch { revoked });
         }
         let refresh = refresh_candidate.ok_or(OAuthError::Malformed)?;
         let expires_in = object
@@ -400,6 +416,7 @@ impl Authorization {
         let redirect_uri = format!("http://127.0.0.1:{port}");
         let deadline = Instant::now().checked_add(timeout);
         let (tx, rx) = mpsc::channel::<CallbackEvent>();
+        let active = Arc::new(AtomicUsize::new(0));
         let mut cancel = cancel;
         let outcome = loop {
             if cancel() {
@@ -414,13 +431,23 @@ impl Authorization {
                 break WaitOutcome::TimedOut;
             }
             match listener.accept() {
-                Ok((stream, _)) => {
+                Ok((mut stream, _)) => {
+                    if active.load(Ordering::SeqCst) >= MAX_CALLBACK_HANDLERS {
+                        reject_callback(&mut stream);
+                        continue;
+                    }
                     let tx = tx.clone();
                     let state = state.clone();
                     let expected_host = expected_host.clone();
-                    thread::spawn(move || {
-                        handle_callback_connection(stream, &expected_host, &state, tx);
-                    });
+                    let builder =
+                        thread::Builder::new().name("mailherd-oauth-callback".to_string());
+                    let _ = spawn_callback_tracked(
+                        &active,
+                        move |work| builder.spawn(work).map(|_| ()),
+                        move || {
+                            handle_callback_connection(stream, &expected_host, &state, tx);
+                        },
+                    );
                 }
                 // Nothing yet, or a client that vanished: only the deadline ends it.
                 Err(_) => thread::sleep(WAIT_POLL_INTERVAL),
@@ -428,12 +455,42 @@ impl Authorization {
         };
         // The listener is closed before any code exchange and on every exit.
         drop(listener);
+        let expired = || deadline.is_some_and(|deadline| Instant::now() >= deadline);
         match outcome {
-            WaitOutcome::Code(code) => client.exchange_code(
-                code.expose_secret(),
-                verifier.expose_secret(),
-                &redirect_uri,
-            ),
+            WaitOutcome::Code(code) => {
+                if cancel() {
+                    return Err(OAuthError::Cancelled);
+                }
+                if expired() {
+                    return Err(OAuthError::TimedOut);
+                }
+                match client.exchange_code(
+                    code.expose_secret(),
+                    verifier.expose_secret(),
+                    &redirect_uri,
+                ) {
+                    Ok(tokens) => {
+                        if cancel() {
+                            let _ = tokens.revoke();
+                            return Err(OAuthError::Cancelled);
+                        }
+                        if expired() {
+                            let _ = tokens.revoke();
+                            return Err(OAuthError::TimedOut);
+                        }
+                        Ok(tokens)
+                    }
+                    Err(error) => {
+                        if cancel() {
+                            Err(OAuthError::Cancelled)
+                        } else if expired() {
+                            Err(OAuthError::TimedOut)
+                        } else {
+                            Err(error)
+                        }
+                    }
+                }
+            }
             WaitOutcome::Denied => Err(OAuthError::Denied),
             WaitOutcome::TimedOut => Err(OAuthError::TimedOut),
             WaitOutcome::Cancelled => Err(OAuthError::Cancelled),
@@ -446,6 +503,54 @@ enum WaitOutcome {
     Denied,
     TimedOut,
     Cancelled,
+}
+
+struct ActiveHandler(Arc<AtomicUsize>);
+
+impl Drop for ActiveHandler {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub(crate) fn spawn_callback_tracked<F, S>(
+    active: &Arc<AtomicUsize>,
+    spawn: S,
+    work: F,
+) -> std::io::Result<()>
+where
+    F: FnOnce() + Send + 'static,
+    S: FnOnce(Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<()>,
+{
+    active.fetch_add(1, Ordering::SeqCst);
+    let counter = Arc::clone(active);
+    let boxed: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
+        let _guard = ActiveHandler(counter);
+        work();
+    });
+    let result = spawn(boxed);
+    if result.is_err() {
+        active.fetch_sub(1, Ordering::SeqCst);
+    }
+    result
+}
+
+fn reject_callback(stream: &mut TcpStream) {
+    if stream.set_nonblocking(false).is_err() {
+        return;
+    }
+    // Drain a pending request briefly so closing does not reset the 503 reply.
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+    let mut buf = [0u8; 1024];
+    let _ = stream.read(&mut buf);
+    let _ = stream.set_write_timeout(Some(PER_CONNECTION_TIMEOUT));
+    write_reply(
+        stream,
+        503,
+        "Service Unavailable",
+        "text/plain; charset=utf-8",
+        "Demasiadas conexiones.",
+    );
 }
 
 pub(crate) enum CallbackEvent {
@@ -757,8 +862,8 @@ impl OAuthTokens {
             && scope != SCOPE
         {
             let token = rotated.as_ref().unwrap_or(&access);
-            self.client.revoke_best_effort(token);
-            return Err(OAuthError::ScopeMismatch);
+            let revoked = self.client.revoke_best_effort(token);
+            return Err(OAuthError::ScopeMismatch { revoked });
         }
         let now = self.clock.now_ms();
         self.expires_at_ms = now.saturating_add(expires_in.saturating_mul(1000));
@@ -787,7 +892,7 @@ pub fn revoke(client: &ClientConfig, refresh_token: impl AsRef<str>) -> Result<(
 
 fn map_oauth_to_provider(error: OAuthError) -> ProviderError {
     match error {
-        OAuthError::Revoked | OAuthError::InvalidClient | OAuthError::ScopeMismatch => {
+        OAuthError::Revoked | OAuthError::InvalidClient | OAuthError::ScopeMismatch { .. } => {
             ProviderError::Revoked
         }
         OAuthError::Interrupted => ProviderError::Interrupted,

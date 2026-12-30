@@ -119,6 +119,7 @@ struct Response {
     headers: Vec<(String, String)>,
     body: Vec<u8>,
     truncated: bool,
+    delay_ms: u64,
 }
 
 impl Response {
@@ -128,6 +129,7 @@ impl Response {
             headers: Vec::new(),
             body: Vec::new(),
             truncated: false,
+            delay_ms: 0,
         }
     }
 
@@ -144,6 +146,11 @@ impl Response {
 
     fn header(mut self, name: &str, value: &str) -> Self {
         self.headers.push((name.to_string(), value.to_string()));
+        self
+    }
+
+    fn delay_ms(mut self, ms: u64) -> Self {
+        self.delay_ms = ms;
         self
     }
 }
@@ -220,6 +227,9 @@ impl TestServer {
                             .unwrap()
                             .pop_front()
                             .unwrap_or_else(|| Response::new(500));
+                        if response.delay_ms > 0 {
+                            thread::sleep(Duration::from_millis(response.delay_ms));
+                        }
                         write_response(&mut stream, response);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -1887,6 +1897,121 @@ fn wait_slow_or_silent_connection_does_not_block_genuine_return() {
 }
 
 #[test]
+fn wait_caps_simultaneous_callback_handlers() {
+    let server = TestServer::start();
+    server.enqueue([valid_token_response()]);
+    let (auth, url) = Authorization::start(client_config(&server)).expect("start");
+    let parts = parse_auth_url(&url);
+    let handle = thread::spawn(move || auth.wait(Duration::from_secs(2), || false));
+    let mut silent = Vec::new();
+    for _ in 0..8 {
+        silent.push(TcpStream::connect((Ipv4Addr::LOCALHOST, parts.port)).expect("silent connect"));
+    }
+    thread::sleep(Duration::from_millis(120));
+    let busy = send_callback(
+        parts.port,
+        &callback_request(parts.port, &parts.state, "CODE-OVER"),
+    )
+    .expect("busy reply");
+    assert_eq!(status_code(&busy), 503, "reply: {busy}");
+    assert!(
+        !handle.is_finished(),
+        "busy rejection must not end the wait"
+    );
+    for stream in silent {
+        drop(stream);
+    }
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        if let Some(reply) = send_callback(
+            parts.port,
+            &callback_request(parts.port, &parts.state, "CODE-OK"),
+        ) && status_code(&reply) == 200
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "genuine callback after slots were freed"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let mut tokens = handle.join().expect("wait thread").expect("tokens");
+    assert_eq!(
+        TokenSource::access_token(&mut tokens).expect("access"),
+        OAUTH_ACCESS
+    );
+    assert!(listener_closed(parts.port));
+}
+
+#[test]
+fn wait_cancel_after_code_arrives_revokes_tokens() {
+    let server = TestServer::start();
+    server.enqueue([valid_token_response().delay_ms(100), Response::new(200)]);
+    let (auth, url) = Authorization::start(client_config(&server)).expect("start");
+    let parts = parse_auth_url(&url);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let wait_cancel = cancel.clone();
+    let handle = thread::spawn(move || {
+        auth.wait(Duration::from_secs(2), || {
+            wait_cancel.load(Ordering::SeqCst)
+        })
+    });
+    let reply = send_callback(
+        parts.port,
+        &callback_request(parts.port, &parts.state, "CODE-CANCEL"),
+    )
+    .expect("callback");
+    assert_eq!(status_code(&reply), 200);
+    let trigger = cancel.clone();
+    let trigger_thread = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(30));
+        trigger.store(true, Ordering::SeqCst);
+    });
+    let started = Instant::now();
+    let error = handle.join().expect("wait thread").unwrap_err();
+    trigger_thread.join().expect("trigger");
+    assert_eq!(error, OAuthError::Cancelled);
+    assert!(started.elapsed() < Duration::from_secs(1));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].path, "/token");
+    assert_eq!(requests[1].path, "/revoke");
+    assert_eq!(
+        requests[1].form_value("token").as_deref(),
+        Some(OAUTH_REFRESH)
+    );
+    assert!(listener_closed(parts.port));
+}
+
+#[test]
+fn wait_deadline_after_code_arrives_does_not_return_tokens() {
+    let server = TestServer::start();
+    server.enqueue([valid_token_response().delay_ms(120), Response::new(200)]);
+    let (auth, url) = Authorization::start(client_config(&server)).expect("start");
+    let parts = parse_auth_url(&url);
+    let handle = thread::spawn(move || auth.wait(Duration::from_millis(80), || false));
+    let reply = send_callback(
+        parts.port,
+        &callback_request(parts.port, &parts.state, "CODE-LATE"),
+    )
+    .expect("callback");
+    assert_eq!(status_code(&reply), 200);
+    let started = Instant::now();
+    let error = handle.join().expect("wait thread").unwrap_err();
+    assert_eq!(error, OAuthError::TimedOut);
+    assert!(started.elapsed() < Duration::from_secs(1));
+    let requests = server.requests();
+    assert_eq!(requests[0].path, "/token");
+    assert_eq!(requests[1].path, "/revoke");
+    assert_eq!(
+        requests[1].form_value("token").as_deref(),
+        Some(OAUTH_REFRESH)
+    );
+    assert!(listener_closed(parts.port));
+}
+
+#[test]
 fn exchange_requires_bearer_token_type_and_refresh_token() {
     let cases = [
         token_json(OAUTH_ACCESS, Some(OAUTH_REFRESH), Some(SCOPE), 3600, "MAC"),
@@ -1958,7 +2083,12 @@ fn exchange_scope_mismatch_revokes_obtained_token_best_effort() {
         };
         let error = complete_exchange(&server, vec![Response::json(200, body), revoke_response])
             .unwrap_err();
-        assert_eq!(error, OAuthError::ScopeMismatch);
+        assert_eq!(
+            error,
+            OAuthError::ScopeMismatch {
+                revoked: !revoke_fails
+            }
+        );
         let rendered = format!("{error:?} {error}");
         assert!(!rendered.contains("SCOPE-MISMATCH-SECRET"));
         assert!(!rendered.contains("SCOPE-REFRESH-SECRET"));
@@ -2147,7 +2277,7 @@ fn oauth_tokens_rechecks_renewed_scope_and_revokes_mismatch() {
     ]);
     let mut tokens = OAuthTokens::new(client_config(&server), Secret::new("old-refresh"));
     let error = tokens.refresh_checked().unwrap_err();
-    assert_eq!(error, OAuthError::ScopeMismatch);
+    assert_eq!(error, OAuthError::ScopeMismatch { revoked: true });
     let rendered = format!("{error:?} {error}");
     assert!(!rendered.contains("renewed-access-secret"));
     assert!(!rendered.contains("renewed-refresh-secret"));
@@ -2160,6 +2290,56 @@ fn oauth_tokens_rechecks_renewed_scope_and_revokes_mismatch() {
         requests[1].form_value("token").as_deref(),
         Some("renewed-refresh-secret")
     );
+
+    let failing = TestServer::start();
+    failing.enqueue([
+        Response::json(
+            200,
+            token_json(
+                "renewed-access-secret",
+                Some("renewed-refresh-secret"),
+                Some(&wider),
+                3600,
+                "Bearer",
+            ),
+        ),
+        Response::new(500),
+    ]);
+    let mut tokens = OAuthTokens::new(client_config(&failing), Secret::new("old-refresh"));
+    assert_eq!(
+        tokens.refresh_checked().unwrap_err(),
+        OAuthError::ScopeMismatch { revoked: false }
+    );
+    assert_eq!(tokens.refresh_token().expose_secret(), "old-refresh");
+}
+
+#[test]
+fn callback_spawn_failure_releases_slot_without_panicking() {
+    let active = Arc::new(AtomicUsize::new(0));
+    let result = crate::oauth::spawn_callback_tracked(
+        &active,
+        |_work| Err(std::io::Error::other("no threads")),
+        || {},
+    );
+    assert!(result.is_err());
+    assert_eq!(active.load(Ordering::SeqCst), 0, "slot released on failure");
+    let ran = Arc::new(AtomicBool::new(false));
+    let flag = ran.clone();
+    crate::oauth::spawn_callback_tracked(
+        &active,
+        |work| {
+            thread::spawn(work);
+            Ok(())
+        },
+        move || flag.store(true, Ordering::SeqCst),
+    )
+    .expect("spawn");
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while active.load(Ordering::SeqCst) != 0 {
+        assert!(Instant::now() < deadline, "handler slot never released");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(ran.load(Ordering::SeqCst));
 }
 
 #[test]
