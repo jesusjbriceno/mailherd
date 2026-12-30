@@ -1,6 +1,6 @@
 //! Production Google connector over mailherd-gmail.
 
-use crate::{BrowserOpener, Credential, GmailConnector, Secret, ServiceError};
+use crate::{Authorized, BrowserOpener, Credential, GmailConnector, Secret, ServiceError};
 use mailherd_engine::{MailProvider, ProviderError};
 use mailherd_gmail::{
     Authorization, ClientConfig, GmailProvider, OAuthError, OAuthTokens, TokenSource, oauth,
@@ -58,17 +58,20 @@ impl GmailConnector for GoogleConnector {
         browser: &dyn BrowserOpener,
         cancel: &(dyn Fn() -> bool + Sync),
         timeout: Duration,
-    ) -> Result<Credential, ServiceError> {
+    ) -> Result<Authorized, ServiceError> {
         let client = ClientConfig::from_json(client_file).map_err(map_oauth_error)?;
         let (authorization, url) = Authorization::start(client.clone()).map_err(map_oauth_error)?;
         browser.open(&url)?;
         let tokens = authorization
             .wait(timeout, cancel)
             .map_err(map_oauth_error)?;
-        Ok(Credential {
-            client_id: client.client_id().to_string(),
-            client_secret: Secret::new(client.client_secret().expose_secret()),
-            refresh_token: Secret::new(tokens.refresh_token().expose_secret()),
+        Ok(Authorized {
+            unexpected_scope: tokens.has_unexpected_scope(),
+            credential: Credential {
+                client_id: client.client_id().to_string(),
+                client_secret: Secret::new(client.client_secret().expose_secret()),
+                refresh_token: Secret::new(tokens.refresh_token().expose_secret()),
+            },
         })
     }
 

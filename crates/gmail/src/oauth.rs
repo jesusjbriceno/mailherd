@@ -324,9 +324,12 @@ impl ClientConfig {
             _ => None,
         };
         if object.get("scope").and_then(Value::as_str) != Some(SCOPE) {
-            let token = refresh_candidate.as_ref().unwrap_or(&access);
-            let revoked = self.revoke_best_effort(token);
-            return Err(OAuthError::ScopeMismatch { revoked });
+            // The caller gives it up: only it knows who shares this grant.
+            let token = refresh_candidate.unwrap_or(access);
+            let mut tokens =
+                OAuthTokens::with_clock(self.clone(), token, Box::new(SystemClock::new()));
+            tokens.unexpected_scope = true;
+            return Ok(tokens);
         }
         let refresh = refresh_candidate.ok_or(OAuthError::Malformed)?;
         let expires_in = object
@@ -772,6 +775,7 @@ pub struct OAuthTokens {
     access_token: Option<Secret>,
     expires_at_ms: u64,
     clock: Box<dyn Clock>,
+    unexpected_scope: bool,
 }
 
 impl fmt::Debug for OAuthTokens {
@@ -791,6 +795,7 @@ impl OAuthTokens {
         clock: Box<dyn Clock>,
     ) -> OAuthTokens {
         OAuthTokens {
+            unexpected_scope: false,
             client,
             refresh_token,
             access_token: None,
@@ -801,6 +806,11 @@ impl OAuthTokens {
 
     pub fn refresh_token(&self) -> &Secret {
         &self.refresh_token
+    }
+
+    /// Google granted something else than asked: revoke it and never use it.
+    pub fn has_unexpected_scope(&self) -> bool {
+        self.unexpected_scope
     }
 
     pub fn revoke(&self) -> Result<(), OAuthError> {

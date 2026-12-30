@@ -2030,68 +2030,43 @@ fn exchange_requires_bearer_token_type_and_refresh_token() {
 }
 
 #[test]
-fn exchange_scope_mismatch_revokes_obtained_token_best_effort() {
+fn exchange_scope_mismatch_is_flagged_and_left_to_the_caller() {
     let wider = format!("{SCOPE} https://mail.google.com/");
     let different = "https://www.googleapis.com/auth/gmail.readonly";
-    let cases: Vec<(String, bool)> = vec![
-        (
-            token_json(
-                "ya29.SCOPE-MISMATCH-SECRET",
-                Some("1//SCOPE-REFRESH-SECRET"),
-                Some(&wider),
-                3600,
-                "Bearer",
-            ),
-            false,
+    let cases: Vec<String> = vec![
+        token_json(
+            "ya29.SCOPE-MISMATCH-SECRET",
+            Some("1//SCOPE-REFRESH-SECRET"),
+            Some(&wider),
+            3600,
+            "Bearer",
         ),
-        (
-            token_json(
-                "ya29.SCOPE-MISMATCH-SECRET",
-                Some("1//SCOPE-REFRESH-SECRET"),
-                Some(different),
-                3600,
-                "Bearer",
-            ),
-            false,
+        token_json(
+            "ya29.SCOPE-MISMATCH-SECRET",
+            Some("1//SCOPE-REFRESH-SECRET"),
+            Some(different),
+            3600,
+            "Bearer",
         ),
-        (
-            token_json(
-                "ya29.SCOPE-MISMATCH-SECRET",
-                Some("1//SCOPE-REFRESH-SECRET"),
-                None,
-                3600,
-                "Bearer",
-            ),
-            true,
+        token_json(
+            "ya29.SCOPE-MISMATCH-SECRET",
+            Some("1//SCOPE-REFRESH-SECRET"),
+            None,
+            3600,
+            "Bearer",
         ),
     ];
-    for (body, revoke_fails) in cases {
+    for body in cases {
         let server = TestServer::start();
-        let revoke_response = if revoke_fails {
-            Response::new(500)
-        } else {
-            Response::new(200)
-        };
-        let error = complete_exchange(&server, vec![Response::json(200, body), revoke_response])
-            .unwrap_err();
+        let tokens = complete_exchange(&server, vec![Response::json(200, body)]).expect("tokens");
+        assert!(tokens.has_unexpected_scope());
         assert_eq!(
-            error,
-            OAuthError::ScopeMismatch {
-                revoked: !revoke_fails
-            }
+            tokens.refresh_token().expose_secret(),
+            "1//SCOPE-REFRESH-SECRET"
         );
-        let rendered = format!("{error:?} {error}");
-        assert!(!rendered.contains("SCOPE-MISMATCH-SECRET"));
-        assert!(!rendered.contains("SCOPE-REFRESH-SECRET"));
         let requests = server.requests();
-        assert_eq!(requests.len(), 2, "token exchange then best-effort revoke");
+        assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].path, "/token");
-        assert_eq!(requests[1].method, "POST");
-        assert_eq!(requests[1].path, "/revoke");
-        assert_eq!(
-            requests[1].form_value("token").as_deref(),
-            Some("1//SCOPE-REFRESH-SECRET")
-        );
     }
 }
 

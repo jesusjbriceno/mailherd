@@ -79,6 +79,9 @@ pub enum ServiceError {
     Random,
     #[error("provider error")]
     Provider(#[from] ProviderError),
+    /// The attempt failed and Google could not be told to forget the new grant.
+    #[error("{0}; the new grant is still live")]
+    GrantKept(Box<ServiceError>),
     #[error("worker unavailable")]
     Worker,
 }
@@ -120,6 +123,7 @@ impl ServiceError {
                 ProviderError::Malformed | ProviderError::NotFound => "malformed",
                 ProviderError::ApiDisabled => "api-disabled",
             },
+            ServiceError::GrantKept(_) => "grant-kept",
             ServiceError::Worker => "worker",
         }
     }
@@ -150,14 +154,30 @@ pub trait BrowserOpener: Send + Sync {
     fn open(&self, url: &str) -> Result<(), ServiceError>;
 }
 
+pub struct Authorized {
+    pub credential: Credential,
+    /// Google granted something else than asked, so it cannot be used.
+    pub unexpected_scope: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Discarded {
+    Revoked,
+    /// Kept on purpose: a connected account may depend on it.
+    Shared,
+    Failed,
+}
+
 pub trait GmailConnector: Send + Sync {
+    /// Returns every grant obtained, even if cancelled or late: the service
+    /// decides whether it can be revoked.
     fn authorize(
         &self,
         client_file: &[u8],
         browser: &dyn BrowserOpener,
         cancel: &(dyn Fn() -> bool + Sync),
         timeout: Duration,
-    ) -> Result<Credential, ServiceError>;
+    ) -> Result<Authorized, ServiceError>;
     fn profile_email(&self, credential: &Credential) -> Result<String, ServiceError>;
     fn provider(
         &self,
@@ -187,6 +207,9 @@ struct Inner {
     zombies: Mutex<Vec<JoinHandle<()>>>,
     pending: Mutex<Option<PendingAuth>>,
     vault_lock: Mutex<()>,
+    /// Connecting, disconnecting and deleting never overlap.
+    accounts_lock: Mutex<()>,
+    authorization_timeout_ms: AtomicU64,
     request_counter: AtomicU64,
     shutdown: AtomicBool,
     sample_interval_ms: AtomicU64,
@@ -223,6 +246,10 @@ impl Service {
                 zombies: Mutex::new(Vec::new()),
                 pending: Mutex::new(None),
                 vault_lock: Mutex::new(()),
+                accounts_lock: Mutex::new(()),
+                authorization_timeout_ms: AtomicU64::new(
+                    u64::try_from(AUTHORIZATION_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+                ),
                 request_counter: AtomicU64::new(1),
                 shutdown: AtomicBool::new(false),
                 sample_interval_ms: AtomicU64::new(
@@ -333,21 +360,30 @@ impl Service {
             None => None,
         };
 
+        let timeout =
+            Duration::from_millis(self.inner.authorization_timeout_ms.load(Ordering::SeqCst));
         let started = Instant::now();
-        let credential = {
+        let Authorized {
+            credential,
+            unexpected_scope,
+        } = {
             let cancel_flag = cancel.clone();
             let is_cancelled = move || cancel_flag.load(Ordering::SeqCst);
             self.inner.connector.authorize(
                 client_file,
                 self.inner.browser.as_ref(),
                 &is_cancelled,
-                AUTHORIZATION_TIMEOUT,
+                timeout,
             )?
         };
+        if unexpected_scope {
+            let revoked = self.inner.discard_grant(&credential, None) == Discarded::Revoked;
+            return Err(ServiceError::ScopeMismatch { revoked });
+        }
         let interrupted = || {
             if cancel.load(Ordering::SeqCst) {
                 Err(ServiceError::Cancelled)
-            } else if started.elapsed() >= AUTHORIZATION_TIMEOUT {
+            } else if started.elapsed() >= timeout {
                 Err(ServiceError::TimedOut)
             } else {
                 Ok(())
@@ -359,32 +395,67 @@ impl Service {
         let address = match profile {
             Ok(profile) => profile.to_ascii_lowercase(),
             Err(error) => {
-                self.inner.discard_grant(&credential, None);
-                return Err(error);
+                return Err(match self.inner.discard_grant(&credential, None) {
+                    Discarded::Failed => ServiceError::GrantKept(Box::new(error)),
+                    Discarded::Revoked | Discarded::Shared => error,
+                });
             }
         };
         let account_id = format!("gmail:{address}");
         if reconnect_account.is_some_and(|expected| expected.id != account_id) {
-            let revoked = self.inner.discard_grant(&credential, Some(&account_id));
+            let revoked =
+                self.inner.discard_grant(&credential, Some(&account_id)) == Discarded::Revoked;
             return Err(ServiceError::AddressMismatch { revoked });
         }
-        let existing = accounts_before
-            .iter()
+        // The browser step takes minutes: the account may have changed meanwhile.
+        let _accounts = self.inner.lock_accounts();
+        let existing = self
+            .inner
+            .engine
+            .accounts(&owner)
+            .map_err(map_engine)?
+            .into_iter()
             .find(|account| account.id == account_id);
-        let connected = existing.is_some_and(|account| account.state == "connected");
-        if connected && reconnect.is_none() {
-            let revoked = self.inner.discard_grant(&credential, Some(&account_id));
+        let connected = existing
+            .as_ref()
+            .is_some_and(|account| account.state == "connected");
+        let result = if reconnect_account.is_some_and(|before| {
+            existing.as_ref().map(|now| now.generation) != Some(before.generation)
+                || existing.as_ref().map(|now| &now.state) != Some(&before.state)
+        }) {
+            Err(ServiceError::Changed)
+        } else if connected && reconnect.is_none() {
+            let revoked =
+                self.inner.discard_grant(&credential, Some(&account_id)) == Discarded::Revoked;
             return Err(ServiceError::AccountExists { revoked });
+        } else {
+            self.connect(&account_id, &address, &credential, existing.is_some())
+                .inspect_err(|_| self.undo_connect(&account_id, connected))
+        };
+        if let Err(error) = result {
+            return Err(
+                match self.inner.discard_grant(&credential, Some(&account_id)) {
+                    Discarded::Failed => ServiceError::GrantKept(Box::new(error)),
+                    Discarded::Revoked | Discarded::Shared => error,
+                },
+            );
         }
-        self.connect(&account_id, &address, &credential, existing.is_some())
-            .inspect_err(|_| {
-                // A connected account keeps the new credential, which is valid.
-                if !connected {
-                    let _ = self.inner.delete_credential(&account_id);
-                    self.inner.discard_grant(&credential, Some(&account_id));
-                }
-            })?;
         self.account_info(&account_id)
+    }
+
+    /// After a failed attempt a connected account goes on with whichever
+    /// credential is saved; any other one stays disconnected without one.
+    fn undo_connect(&self, id: &str, was_connected: bool) {
+        let Ok(info) = self.account_info(id) else {
+            let _ = self.inner.delete_credential(id);
+            return;
+        };
+        if was_connected {
+            let _ = self.spawn_worker_for(&info);
+        } else {
+            let _ = self.inner.engine.disconnect(id, info.generation);
+            let _ = self.inner.delete_credential(id);
+        }
     }
 
     /// Saves the credential before the account can use it.
@@ -404,16 +475,12 @@ impl Service {
                 .add_account(id, address, GMAIL_PROVIDER, None)
                 .map_err(map_engine)?;
         }
-        let generation = inner.engine.authorize(id, None).map_err(map_engine)?;
-        let started = inner
+        inner.engine.authorize(id, None).map_err(map_engine)?;
+        inner
             .engine
             .start_inventory(id, &inner.next_request_id(), now_ms())
-            .map_err(map_engine)
-            .and_then(|_| self.spawn_worker_for(&self.account_info(id)?));
-        if started.is_err() {
-            let _ = inner.engine.disconnect(id, generation);
-        }
-        started
+            .map_err(map_engine)?;
+        self.spawn_worker_for(&self.account_info(id)?)
     }
 
     pub fn cancel_authorization(&self) -> Result<(), ServiceError> {
@@ -474,6 +541,7 @@ impl Service {
     }
 
     pub fn disconnect(&self, account: &str) -> Result<DisconnectResult, ServiceError> {
+        let accounts = self.inner.lock_accounts();
         let info = self.account_info(account)?;
         let updated = self
             .inner
@@ -490,6 +558,7 @@ impl Service {
             let loaded = self.inner.vault.load(account);
             (loaded.ok().flatten(), self.inner.vault.delete(account))
         };
+        drop(accounts);
         let revoked = match credential {
             Some(credential) => self.inner.connector.revoke(&credential).is_ok(),
             None => false,
@@ -512,6 +581,7 @@ impl Service {
         } else {
             Some(self.disconnect(account)?.revoked)
         };
+        let _accounts = self.inner.lock_accounts();
         self.inner.retire_worker(account);
         self.inner
             .engine
@@ -607,6 +677,14 @@ impl Service {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_authorization_timeout_for_tests(&self, duration: Duration) {
+        self.inner.authorization_timeout_ms.store(
+            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
+            Ordering::SeqCst,
+        );
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_sample_interval_for_tests(&self, duration: Duration) {
         self.inner.sample_interval_ms.store(
             u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
@@ -650,13 +728,17 @@ impl Drop for Service {
 }
 
 impl Inner {
-    /// Gives up a grant that will not be used and tells whether Google revoked it.
-    /// Google revokes all tokens of a user and client together, so a connected
-    /// account that may share the grant keeps it. `None`: address unknown.
-    fn discard_grant(&self, credential: &Credential, account: Option<&str>) -> bool {
+    fn lock_accounts(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.accounts_lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Gives up a grant that will not be used. Google revokes all tokens of a
+    /// user and client together, so a connected account that may share the grant
+    /// keeps it. `None`: address unknown.
+    fn discard_grant(&self, credential: &Credential, account: Option<&str>) -> Discarded {
         let owner = self.engine.owner_access();
         let Ok(accounts) = self.engine.accounts(&owner) else {
-            return false;
+            return Discarded::Failed;
         };
         let shared = accounts
             .iter()
@@ -667,7 +749,13 @@ impl Inner {
                 Ok(None) => false,
                 Err(_) => true,
             });
-        !shared && self.connector.revoke(credential).is_ok()
+        if shared {
+            Discarded::Shared
+        } else if self.connector.revoke(credential).is_ok() {
+            Discarded::Revoked
+        } else {
+            Discarded::Failed
+        }
     }
 
     fn save_credential(&self, account: &str, credential: &Credential) -> Result<(), VaultError> {
@@ -691,24 +779,25 @@ impl Inner {
         credential: &Credential,
         stop: Arc<AtomicBool>,
     ) -> Result<Box<dyn MailProvider>, ServiceError> {
-        let base = credential.clone();
+        let last = Mutex::new(credential.clone());
         let inner = self.clone();
         let account = account.to_string();
-        let stop_callback = stop.clone();
+        // Saved even while paused, but only over the credential this worker knows:
+        // after disconnecting or reconnecting there is another one, or none.
         let on_rotate = Box::new(move |new_refresh: &Secret| -> bool {
-            if stop_callback.load(Ordering::SeqCst) {
-                return false;
-            }
+            let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
             let updated = Credential {
-                client_id: base.client_id.clone(),
-                client_secret: base.client_secret.clone(),
                 refresh_token: new_refresh.clone(),
+                ..last.clone()
             };
             let _guard = inner.vault_lock.lock().unwrap_or_else(|e| e.into_inner());
-            if stop_callback.load(Ordering::SeqCst) {
-                return false;
+            let known = matches!(inner.vault.load(&account), Ok(Some(saved))
+                if saved.client_id == last.client_id && saved.refresh_token == last.refresh_token);
+            let saved = known && inner.vault.save(&account, &updated).is_ok();
+            if saved {
+                *last = updated;
             }
-            inner.vault.save(&account, &updated).is_ok()
+            saved
         });
         let provider = self.connector.provider(credential, on_rotate)?;
         Ok(Box::new(ControlledProvider {

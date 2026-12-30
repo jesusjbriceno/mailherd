@@ -63,6 +63,9 @@ struct FakeProtector;
 
 impl Protector for FakeProtector {
     fn protect(&self, plaintext: &[u8], _entropy: &[u8]) -> Result<Vec<u8>, VaultError> {
+        if String::from_utf8_lossy(plaintext).contains("unsaveable") {
+            return Err(VaultError::Protect);
+        }
         let mut out = b"FAKE1".to_vec();
         out.extend(plaintext.iter().map(|b| b ^ 0x5A));
         Ok(out)
@@ -140,6 +143,8 @@ struct Plan {
     rotate_to: Option<String>,
     rotate_gate: Option<Arc<Gate>>,
     rotate_done: AtomicBool,
+    /// Set just before rotating, as a pause during a renewal does.
+    pause_on_rotate: Mutex<Option<Arc<AtomicBool>>>,
     rotate_result: AtomicBool,
     provider_dropped: Option<Arc<AtomicBool>>,
 }
@@ -161,6 +166,7 @@ impl Plan {
             rotate_to: None,
             rotate_gate: None,
             rotate_done: AtomicBool::new(false),
+            pause_on_rotate: Mutex::new(None),
             rotate_result: AtomicBool::new(false),
             provider_dropped: None,
         }
@@ -248,6 +254,9 @@ impl MailProvider for FakeProvider {
         if let Some(token) = &self.plan.rotate_to
             && !self.plan.rotate_done.swap(true, Ordering::SeqCst)
         {
+            if let Some(stop) = self.plan.pause_on_rotate.lock().unwrap().as_ref() {
+                stop.store(true, Ordering::SeqCst);
+            }
             let secret = Secret::new(token.clone());
             let saved = (self.on_rotate)(&secret);
             self.plan.rotate_result.store(saved, Ordering::SeqCst);
@@ -275,6 +284,7 @@ enum AuthMode {
     WaitCancel,
     /// The exchange ends just after the user cancels.
     LateCredential,
+    WrongScope,
 }
 
 struct FakeState {
@@ -286,6 +296,7 @@ struct FakeState {
     last_timeout: Option<Duration>,
     auth_mode: AuthMode,
     auth_started: Option<Sender<()>>,
+    auth_hold: Option<Receiver<()>>,
 }
 
 struct FakeConnector {
@@ -304,6 +315,7 @@ impl FakeConnector {
                 last_timeout: None,
                 auth_mode: AuthMode::Immediate,
                 auth_started: None,
+                auth_hold: None,
             }),
         })
     }
@@ -324,6 +336,10 @@ impl FakeConnector {
         let mut state = self.state.lock().unwrap();
         state.auth_mode = mode;
         state.auth_started = started;
+    }
+
+    fn hold_authorization(&self, until: Receiver<()>) {
+        self.state.lock().unwrap().auth_hold = Some(until);
     }
 
     fn authorize_calls(&self) -> usize {
@@ -384,7 +400,7 @@ impl GmailConnector for FakeConnector {
         browser: &dyn BrowserOpener,
         cancel: &(dyn Fn() -> bool + Sync),
         timeout: Duration,
-    ) -> Result<Credential, ServiceError> {
+    ) -> Result<Authorized, ServiceError> {
         let (mode, started) = {
             let mut state = self.state.lock().unwrap();
             state.authorize_calls += 1;
@@ -396,10 +412,17 @@ impl GmailConnector for FakeConnector {
         if let Some(tx) = started {
             let _ = tx.send(());
         }
-        if mode != AuthMode::Immediate {
+        let hold = self.state.lock().unwrap().auth_hold.take();
+        if let Some(hold) = hold {
+            hold.recv_timeout(timeout).expect("released");
+        }
+        if matches!(mode, AuthMode::WaitCancel | AuthMode::LateCredential) {
             let started_at = Instant::now();
             while !cancel() {
                 if started_at.elapsed() >= timeout {
+                    if mode == AuthMode::LateCredential {
+                        break;
+                    }
                     return Err(ServiceError::TimedOut);
                 }
                 thread::sleep(Duration::from_millis(5));
@@ -408,10 +431,13 @@ impl GmailConnector for FakeConnector {
                 return Err(ServiceError::Cancelled);
             }
         }
-        Ok(Credential {
-            client_id: "client-id".to_string(),
-            client_secret: Secret::new(format!("client-secret:{email}")),
-            refresh_token: Secret::new(refresh),
+        Ok(Authorized {
+            unexpected_scope: mode == AuthMode::WrongScope,
+            credential: Credential {
+                client_id: "client-id".to_string(),
+                client_secret: Secret::new(format!("client-secret:{email}")),
+                refresh_token: Secret::new(refresh),
+            },
         })
     }
 
@@ -1396,4 +1422,127 @@ fn deleting_after_a_failed_revocation_does_not_claim_success() {
     connector.set_revoke_fail(true);
     assert!(!service.disconnect(&account.id).expect("disconnect").revoked);
     assert_eq!(service.delete_local_data(&account.id), Ok(None));
+}
+
+#[test]
+fn an_exchange_that_ends_after_the_deadline_adds_nothing() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let service = service_with(engine, &dir, &connector, &FakeBrowser::new());
+    service.set_authorization_timeout_for_tests(Duration::from_millis(30));
+    connector.set_auth_mode(AuthMode::LateCredential, None);
+    let error = service
+        .add_gmail(b"owner@example.com", None)
+        .expect_err("late");
+    assert_eq!(error, ServiceError::TimedOut);
+    assert_eq!(connector.revoke_calls().len(), 1);
+    assert!(service.overview().expect("overview").is_empty());
+
+    connector.set_revoke_fail(true);
+    let error = service
+        .add_gmail(b"owner@example.com", None)
+        .expect_err("late");
+    assert_eq!(
+        error,
+        ServiceError::GrantKept(Box::new(ServiceError::TimedOut))
+    );
+    assert_eq!(error.code(), "grant-kept");
+}
+
+#[test]
+fn an_unexpected_scope_is_rejected_without_breaking_the_connected_account() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let service = service_with(engine, &dir, &connector, &FakeBrowser::new());
+    connector.set_auth_mode(AuthMode::WrongScope, None);
+    let error = service.add_gmail(b"owner@example.com", None).unwrap_err();
+    assert_eq!(error, ServiceError::ScopeMismatch { revoked: true });
+    assert!(service.overview().expect("overview").is_empty());
+
+    connector.set_auth_mode(AuthMode::Immediate, None);
+    let account = service.add_gmail(b"owner@example.com", None).expect("add");
+    connector.set_auth_mode(AuthMode::WrongScope, None);
+    let error = service
+        .add_gmail(b"owner@example.com", Some(&account.id))
+        .unwrap_err();
+    assert_eq!(error, ServiceError::ScopeMismatch { revoked: false });
+    assert_eq!(connector.revoke_calls().len(), 1);
+}
+
+#[test]
+fn deleting_the_account_during_its_reconnection_wins() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let service = service_with(engine, &dir, &connector, &FakeBrowser::new());
+    let account = service.add_gmail(b"owner@example.com", None).expect("add");
+    service.set_authorization_timeout_for_tests(Duration::from_secs(5));
+    let (tx, rx) = mpsc::channel();
+    let (go, wait) = mpsc::channel();
+    connector.set_auth_mode(AuthMode::Immediate, Some(tx));
+    connector.hold_authorization(wait);
+    thread::scope(|scope| {
+        let adding = scope.spawn(|| service.add_gmail(b"owner@example.com|new", Some(&account.id)));
+        rx.recv_timeout(Duration::from_secs(2)).expect("started");
+        service.delete_local_data(&account.id).expect("delete");
+        go.send(()).expect("go");
+        let error = adding.join().expect("thread").expect_err("changed");
+        assert_eq!(error, ServiceError::Changed);
+    });
+    assert_eq!(connector.revoke_calls().len(), 2, "old and new grants");
+    assert!(service.overview().expect("overview").is_empty());
+    assert!(
+        vault_at(dir.path())
+            .load(&account.id)
+            .expect("load")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_failed_reconnection_leaves_the_account_reading() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let service = service_with(engine, &dir, &connector, &FakeBrowser::new());
+    let account = service.add_gmail(b"owner@example.com", None).expect("add");
+    wait_until("first inventory", || {
+        report_for(&service, &account.id).complete
+    });
+    let error = service
+        .add_gmail(b"owner@example.com|unsaveable", Some(&account.id))
+        .expect_err("cannot save");
+    assert_eq!(error, map_vault(VaultError::Protect));
+    let info = service.overview().expect("overview")[0].account.clone();
+    assert_eq!(info.state, "connected");
+    service.start(&account.id, "again").expect("start");
+    wait_until("second inventory", || {
+        report_for(&service, &account.id).complete
+    });
+}
+
+#[test]
+fn a_token_rotated_while_pausing_is_still_saved() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let service = service_with(engine, &dir, &connector, &FakeBrowser::new());
+    let id = "gmail:owner@example.com";
+    let vault = vault_at(dir.path());
+    let known = credential("owner@example.com");
+    vault.save(id, &known).expect("save");
+    let plan = Arc::new(Plan::new(vec![vec!["m1"]]).with_rotation("rotated", None));
+    connector.set_plan("owner@example.com", plan.clone());
+    let paused = Arc::new(AtomicBool::new(false));
+    *plan.pause_on_rotate.lock().unwrap() = Some(paused.clone());
+    let mut provider = service
+        .inner
+        .build_gmail_provider(id, &known, paused.clone())
+        .expect("provider");
+    provider.get_metadata("m1").expect("metadata");
+    assert!(paused.load(Ordering::SeqCst));
+    assert!(plan.rotate_done.load(Ordering::SeqCst));
+    assert!(plan.rotate_result.load(Ordering::SeqCst));
 }
