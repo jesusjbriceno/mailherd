@@ -43,6 +43,9 @@ pub enum ProviderError {
     Interrupted,
     #[error("malformed response")]
     Malformed,
+    /// Gmail API disabled in the authorised project (S5).
+    #[error("api disabled")]
+    ApiDisabled,
     /// Message disappeared between listing and reading (S6).
     #[error("message not found")]
     NotFound,

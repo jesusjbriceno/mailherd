@@ -559,7 +559,7 @@ impl Engine {
     /// Conditional failure record (S6): keeps the position, advances the
     /// retry budget, honours provider retry_after, pauses when exhausted.
     pub fn record_failure(&self, failure: Failure, now: i64) -> Result<Report, EngineError> {
-        self.fail(&failure, cause_code(&failure.error), now)
+        self.fail(&failure, cause_code(&failure.error), now, now)
     }
 
     /// Same budget accounting for storage errors (the batch was reverted).
@@ -568,7 +568,7 @@ impl Engine {
         failure: Failure,
         now: i64,
     ) -> Result<Report, EngineError> {
-        self.fail(&failure, "storage", now)
+        self.fail(&failure, "storage", now, now)
     }
 
     pub fn pause(&self, account: &str) -> Result<Report, EngineError> {
@@ -711,8 +711,14 @@ impl Engine {
         };
         let fetched = fetch(provider, work.cursor.as_deref(), self.config.page_size);
         let after = clock();
+        // The reads may outlast the reservation. The page is then dropped, but
+        // the stall counts as a failure while nobody else has taken the work.
+        let record = |error, cause| self.fail(&failure(error), cause, now, after);
         let result = match fetched {
-            Err(error) => self.record_failure(failure(error), after),
+            Err(error) => {
+                let cause = cause_code(&error);
+                record(error, cause)
+            }
             Ok((messages, next_cursor)) => {
                 let batch = CommitBatch {
                     account: work.account.clone(),
@@ -728,9 +734,8 @@ impl Engine {
                     Ok(
                         CommitOutcome::Committed { report } | CommitOutcome::Duplicate { report },
                     ) => Ok(report),
-                    Err(EngineError::Storage(_)) => {
-                        self.record_storage_failure(failure(ProviderError::Interrupted), after)
-                    }
+                    Err(EngineError::Storage(_)) => record(ProviderError::Interrupted, "storage"),
+                    Err(EngineError::Stale) => record(ProviderError::Interrupted, "interrupted"),
                     Err(error) => Err(error),
                 }
             }
@@ -786,7 +791,15 @@ impl Engine {
         Ok(value)
     }
 
-    fn fail(&self, failure: &Failure, cause: &str, now: i64) -> Result<Report, EngineError> {
+    /// `held_at` is when the caller must have held the reservation; waits are
+    /// scheduled from `now`.
+    fn fail(
+        &self,
+        failure: &Failure,
+        cause: &str,
+        held_at: i64,
+        now: i64,
+    ) -> Result<Report, EngineError> {
         self.write(|tx| {
             let claim = Claim {
                 account: &failure.account,
@@ -796,10 +809,16 @@ impl Engine {
                 version: failure.version,
             };
             let run = claimed_run(tx, &claim)?;
-            check_current(&run, &claim, now)?;
+            check_current(&run, &claim, held_at)?;
             if cause == "revoked" {
                 stop_run(tx, &run.run_id, "paused", cause, None)?;
                 set_access(tx, &failure.account, "reauthorize")?;
+                return current_report(tx, &failure.account);
+            }
+            if cause == "api-disabled" {
+                // The consent is still valid: stop without counting a retry or
+                // forcing re-authorisation; enabling the API and resuming works.
+                stop_run(tx, &run.run_id, "paused", cause, None)?;
                 return current_report(tx, &failure.account);
             }
             if cause == "cursor-expired" {
@@ -1158,5 +1177,6 @@ fn cause_code(error: &ProviderError) -> &'static str {
         ProviderError::CursorExpired => "cursor-expired",
         ProviderError::Interrupted => "interrupted",
         ProviderError::Malformed | ProviderError::NotFound => "malformed",
+        ProviderError::ApiDisabled => "api-disabled",
     }
 }
