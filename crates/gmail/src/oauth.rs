@@ -469,17 +469,9 @@ impl Authorization {
                     verifier.expose_secret(),
                     &redirect_uri,
                 ) {
-                    Ok(tokens) => {
-                        if cancel() {
-                            let _ = tokens.revoke();
-                            return Err(OAuthError::Cancelled);
-                        }
-                        if expired() {
-                            let _ = tokens.revoke();
-                            return Err(OAuthError::TimedOut);
-                        }
-                        Ok(tokens)
-                    }
+                    // Even when cancelled or late: only the caller knows whether
+                    // a working account shares this grant and must keep it.
+                    Ok(tokens) => Ok(tokens),
                     Err(error) => {
                         if cancel() {
                             Err(OAuthError::Cancelled)

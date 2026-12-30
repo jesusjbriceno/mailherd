@@ -1945,9 +1945,9 @@ fn wait_caps_simultaneous_callback_handlers() {
 }
 
 #[test]
-fn wait_cancel_after_code_arrives_revokes_tokens() {
+fn wait_cancel_during_the_exchange_leaves_revocation_to_the_caller() {
     let server = TestServer::start();
-    server.enqueue([valid_token_response().delay_ms(100), Response::new(200)]);
+    server.enqueue([valid_token_response().delay_ms(100)]);
     let (auth, url) = Authorization::start(client_config(&server)).expect("start");
     let parts = parse_auth_url(&url);
     let cancel = Arc::new(AtomicBool::new(false));
@@ -1969,25 +1969,20 @@ fn wait_cancel_after_code_arrives_revokes_tokens() {
         trigger.store(true, Ordering::SeqCst);
     });
     let started = Instant::now();
-    let error = handle.join().expect("wait thread").unwrap_err();
+    let tokens = handle.join().expect("wait thread").expect("tokens");
     trigger_thread.join().expect("trigger");
-    assert_eq!(error, OAuthError::Cancelled);
+    assert_eq!(tokens.refresh_token().expose_secret(), OAUTH_REFRESH);
     assert!(started.elapsed() < Duration::from_secs(1));
     let requests = server.requests();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].path, "/token");
-    assert_eq!(requests[1].path, "/revoke");
-    assert_eq!(
-        requests[1].form_value("token").as_deref(),
-        Some(OAUTH_REFRESH)
-    );
     assert!(listener_closed(parts.port));
 }
 
 #[test]
-fn wait_deadline_after_code_arrives_does_not_return_tokens() {
+fn wait_deadline_during_the_exchange_leaves_revocation_to_the_caller() {
     let server = TestServer::start();
-    server.enqueue([valid_token_response().delay_ms(120), Response::new(200)]);
+    server.enqueue([valid_token_response().delay_ms(120)]);
     let (auth, url) = Authorization::start(client_config(&server)).expect("start");
     let parts = parse_auth_url(&url);
     let handle = thread::spawn(move || auth.wait(Duration::from_millis(80), || false));
@@ -1998,16 +1993,12 @@ fn wait_deadline_after_code_arrives_does_not_return_tokens() {
     .expect("callback");
     assert_eq!(status_code(&reply), 200);
     let started = Instant::now();
-    let error = handle.join().expect("wait thread").unwrap_err();
-    assert_eq!(error, OAuthError::TimedOut);
+    let tokens = handle.join().expect("wait thread").expect("tokens");
+    assert_eq!(tokens.refresh_token().expose_secret(), OAUTH_REFRESH);
     assert!(started.elapsed() < Duration::from_secs(1));
     let requests = server.requests();
+    assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].path, "/token");
-    assert_eq!(requests[1].path, "/revoke");
-    assert_eq!(
-        requests[1].form_value("token").as_deref(),
-        Some(OAUTH_REFRESH)
-    );
     assert!(listener_closed(parts.port));
 }
 

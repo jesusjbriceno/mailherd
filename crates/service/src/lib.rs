@@ -501,12 +501,17 @@ impl Service {
         })
     }
 
-    /// Disconnects first when needed. False: the grant is still live at Google.
-    pub fn delete_local_data(&self, account: &str) -> Result<bool, ServiceError> {
+    /// Disconnects first when needed and tells whether Google revoked the grant.
+    /// `None`: it was already disconnected, so the grant may still be live.
+    pub fn delete_local_data(&self, account: &str) -> Result<Option<bool>, ServiceError> {
         let info = self.account_info(account)?;
-        let revoked = info.provider != GMAIL_PROVIDER
-            || info.state == "disconnected"
-            || self.disconnect(account)?.revoked;
+        let revoked = if info.provider != GMAIL_PROVIDER {
+            Some(true)
+        } else if info.state == "disconnected" {
+            None
+        } else {
+            Some(self.disconnect(account)?.revoked)
+        };
         self.inner.retire_worker(account);
         self.inner
             .engine

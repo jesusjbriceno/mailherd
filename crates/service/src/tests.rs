@@ -273,6 +273,8 @@ impl MailProvider for FakeProvider {
 enum AuthMode {
     Immediate,
     WaitCancel,
+    /// The exchange ends just after the user cancels.
+    LateCredential,
 }
 
 struct FakeState {
@@ -394,7 +396,7 @@ impl GmailConnector for FakeConnector {
         if let Some(tx) = started {
             let _ = tx.send(());
         }
-        if mode == AuthMode::WaitCancel {
+        if mode != AuthMode::Immediate {
             let started_at = Instant::now();
             while !cancel() {
                 if started_at.elapsed() >= timeout {
@@ -402,7 +404,9 @@ impl GmailConnector for FakeConnector {
                 }
                 thread::sleep(Duration::from_millis(5));
             }
-            return Err(ServiceError::Cancelled);
+            if mode == AuthMode::WaitCancel {
+                return Err(ServiceError::Cancelled);
+            }
         }
         Ok(Credential {
             client_id: "client-id".to_string(),
@@ -1339,6 +1343,57 @@ fn deleting_a_connected_account_also_revokes_it() {
     let account = service.add_gmail(b"owner@example.com", None).expect("add");
     connector.set_revoke_fail(true);
     let revoked = service.delete_local_data(&account.id).expect("delete");
-    assert!(!revoked, "the user must learn that the grant is still live");
+    assert_eq!(revoked, Some(false), "the grant is still live");
     assert_eq!(connector.revoke_calls().len(), 1);
+}
+
+fn cancel_during_exchange(service: &Service, connector: &FakeConnector, reconnect: Option<&str>) {
+    let (tx, rx) = mpsc::channel();
+    connector.set_auth_mode(AuthMode::LateCredential, Some(tx));
+    thread::scope(|scope| {
+        let adding = scope.spawn(|| service.add_gmail(b"owner@example.com|late", reconnect));
+        rx.recv_timeout(Duration::from_secs(2)).expect("started");
+        service.cancel_authorization().expect("cancel");
+        let error = adding.join().expect("thread").expect_err("cancelled");
+        assert_eq!(error, ServiceError::Cancelled);
+    });
+}
+
+#[test]
+fn cancelling_a_late_reconnection_keeps_the_working_grant() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let service = service_with(engine, &dir, &connector, &FakeBrowser::new());
+    let account = service.add_gmail(b"owner@example.com", None).expect("add");
+    cancel_during_exchange(&service, &connector, Some(&account.id));
+    assert!(connector.revoke_calls().is_empty());
+    let saved = vault_at(dir.path()).load(&account.id).expect("load");
+    assert_eq!(
+        saved.expect("saved").refresh_token,
+        "refresh:owner@example.com"
+    );
+}
+
+#[test]
+fn cancelling_a_late_first_connection_revokes_it() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let service = service_with(engine, &dir, &connector, &FakeBrowser::new());
+    cancel_during_exchange(&service, &connector, None);
+    assert_eq!(connector.revoke_calls().len(), 1);
+    assert!(service.overview().expect("overview").is_empty());
+}
+
+#[test]
+fn deleting_after_a_failed_revocation_does_not_claim_success() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let service = service_with(engine, &dir, &connector, &FakeBrowser::new());
+    let account = service.add_gmail(b"owner@example.com", None).expect("add");
+    connector.set_revoke_fail(true);
+    assert!(!service.disconnect(&account.id).expect("disconnect").revoked);
+    assert_eq!(service.delete_local_data(&account.id), Ok(None));
 }
