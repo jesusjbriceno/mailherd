@@ -30,7 +30,9 @@ El crédito orienta a los usuarios. Conserva también los avisos exigidos por la
 
 Consulta la [guía visual](identidad.md) para elegir una variante en las contribuciones a MailHerd. Para un fork con identidad propia, revisa las cabeceras de ambos README, el favicon, los ejemplos y las rutas de imágenes antes de distribuirlo. Mantén las atribuciones que correspondan.
 
-El repositorio no especifica una licencia gráfica independiente para los SVG. Esta guía tampoco concede una licencia adicional ni declara una marca registrada. Si quieres reutilizar una ilustración fuera del proyecto, comprueba los permisos aplicables al archivo. Si hay dudas, pide una aclaración antes de publicarla.
+Los SVG de `assets/brand/` se distribuyen bajo [Apache-2.0](../../LICENSE), igual que el código. Puedes copiarlos y modificarlos según sus condiciones. La licencia no autoriza a usar el nombre MailHerd, sus logotipos o Argos como identidad de otro producto. Esta guía no declara una marca registrada.
+
+El autor del proyecto creó las ilustraciones con ayuda de ChatGPT. La protección por derechos de autor de estas imágenes puede variar según el país.
 
 Para consultar un uso o proponer una colaboración, abre una [incidencia](https://github.com/jesusjbriceno/mailherd/issues) con el recurso, el contexto, las modificaciones previstas y una maqueta pública si procede. Evita datos privados. Si necesitas autorización expresa, espera una respuesta que cubra el uso concreto.
 

@@ -6,10 +6,10 @@ Necesitas Git, Node.js 24.24.0 y un navegador moderno para revisar el panel. El 
 
 En Windows usa Git para Windows y la distribución correspondiente de [Node.js](https://nodejs.org/dist/v24.24.0/). Abre PowerShell después de instalarlos. En macOS y Linux usa Git y la distribución para tu arquitectura. Si ya utilizas nvm en macOS, Linux o WSL, ejecuta `nvm install` y `nvm use` desde el clon para leer [.nvmrc](../../.nvmrc). En WSL utiliza Node de Linux y comprueba su ubicación con `command -v node`.
 
-Para una copia nueva, una vez publicados los cambios en esta rama, ejecuta lo siguiente. Si ya tienes el trabajo local, conserva ese árbol y empieza por las comprobaciones.
+Para una copia nueva ejecuta lo siguiente. Hace falta un clon con Git, porque el verificador consulta los archivos seguidos. Un archivo ZIP descargado no basta. Si ya tienes el trabajo local, conserva ese árbol y empieza por las comprobaciones.
 
 ~~~sh
-git clone --branch feature/project-foundation https://github.com/jesusjbriceno/mailherd.git
+git clone --branch develop https://github.com/jesusjbriceno/mailherd.git
 cd mailherd
 ~~~
 
@@ -21,7 +21,7 @@ node --version
 node tools/verify.mjs
 ~~~
 
-Si falta el verificador, comprueba la rama y el commit antes de instalar nada. Un clon remoto no incluye archivos pendientes de commit. Tras integrar la rama, usa la base de desarrollo vigente según [AGENTS.md](../../AGENTS.md).
+Si falta el verificador, comprueba la rama y el commit antes de instalar nada. La base de desarrollo es `develop`, según [AGENTS.md](../../AGENTS.md).
 
 ## Comandos desde la raíz
 
@@ -37,6 +37,6 @@ El [verificador](../../tools/verify.mjs) considera archivos seguidos y nuevos si
 
 ## Integración y relevo
 
-El [flujo de GitHub Actions](../../.github/workflows/verify.yml) propone ejecutar las pruebas rápidas y generar la demo en Linux, Windows y macOS. El trabajo usa permisos de lectura, sin credenciales de Git persistentes. La preparación del ejecutor necesita red. Las mediciones de carga quedan fuera del flujo.
+El [flujo de GitHub Actions](../../.github/workflows/verify.yml) ejecuta las pruebas rápidas y genera la demo en Linux, Windows y macOS. El trabajo usa permisos de lectura, sin credenciales de Git persistentes. La preparación del ejecutor necesita red. Las mediciones de carga quedan fuera del flujo.
 
 Al cambiar de entorno o de agente, comunicar rama, revisión, cambios sin confirmar, versión de Node, pruebas y fallos pendientes. En un árbol compartido, coordinar quién modifica cada archivo antes de preparar el índice. Revisar `git status -sbuall`, `git diff --check` y `git diff --cached --check`. Inspeccionar también los archivos nuevos y confirmar que no se incluyen informes privados ni datos reales. Tras consolidar, repetir la verificación en un clon limpio de la revisión publicada.

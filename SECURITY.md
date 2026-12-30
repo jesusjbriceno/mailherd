@@ -2,7 +2,7 @@
 
 No hay versiones ejecutables publicadas. Evita incluir en incidencias, ejemplos, capturas o trazas cualquier mensaje real, dirección personal, token, cadena de conexión o configuración privada.
 
-Si detectas una vulnerabilidad, usa el canal privado de avisos de seguridad de GitHub si está habilitado. Si no está disponible, solicita al responsable un canal privado sin publicar detalles técnicos del fallo. Describe el alcance y la reproducción con datos ficticios.
+Si detectas una vulnerabilidad, envía un [aviso privado en GitHub](https://github.com/jesusjbriceno/mailherd/security/advisories/new). No publiques detalles técnicos del fallo en una incidencia. Describe el alcance y la reproducción con datos ficticios.
 
 Consulta el [modelo de amenazas](docs/04-security/amenazas.md) y los [ensayos propuestos](docs/04-security/pruebas.md). Los controles descritos aún no se han implementado ni verificado.
 
