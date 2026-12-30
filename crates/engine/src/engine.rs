@@ -347,7 +347,7 @@ impl Engine {
             }
             let earlier: Option<(String, i64)> = tx
                 .query_row(
-                    "SELECT run_id, cutoff FROM runs
+                    "SELECT run_id, cutoff FROM requests
                      WHERE account = ?1 AND request_id = ?2 AND generation = ?3",
                     params![account, request_id, info.generation as i64],
                     |r| Ok((r.get(0)?, r.get(1)?)),
@@ -373,16 +373,15 @@ impl Engine {
             )?;
             let run_id = format!("run-{number}");
             tx.execute(
-                "INSERT INTO runs (id, run_id, account, generation, state, request_id, cutoff)
-                 VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6)",
-                params![
-                    number,
-                    run_id,
-                    account,
-                    info.generation as i64,
-                    request_id,
-                    cutoff
-                ],
+                "INSERT INTO runs (id, run_id, account, generation, state, cutoff)
+                 VALUES (?1, ?2, ?3, ?4, 'pending', ?5)",
+                params![number, run_id, account, info.generation as i64, cutoff],
+            )?;
+            // Kept apart from runs, which are deleted once superseded.
+            tx.execute(
+                "INSERT INTO requests (account, generation, request_id, cutoff, run_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![account, info.generation as i64, request_id, cutoff, run_id],
             )?;
             Ok(RunStart {
                 run_id,

@@ -332,3 +332,33 @@ fn accounts_are_listed_in_stable_order() {
         .expect("add");
     assert_eq!(engine.accounts(&owner).expect("two"), vec![a, b]);
 }
+
+#[test]
+fn request_repeated_after_a_newer_inventory_starts_nothing() {
+    let db = TempDb::new();
+    let engine = db.engine();
+    let owner = engine.owner_access();
+    setup_account(&engine, "B");
+    engine
+        .step("B", &mut SyntheticProvider::csv("B"), T0)
+        .expect("first run");
+    let first = engine
+        .start_inventory("B", "req-B", CUTOFF)
+        .expect("repeat");
+    engine
+        .start_inventory("B", "req-2", CUTOFF + 1)
+        .expect("second run");
+    engine
+        .step("B", &mut SyntheticProvider::csv("B"), T0)
+        .expect("complete");
+    let published = engine.published(&owner, "B").expect("published");
+    let late = engine
+        .start_inventory("B", "req-B", CUTOFF)
+        .expect("late repeat");
+    assert_eq!((late.run_id, late.created), (first.run_id, false));
+    let report = engine
+        .step("B", &mut SyntheticProvider::csv("B"), T0)
+        .expect("no work");
+    assert_eq!(report.cutoff, CUTOFF + 1);
+    assert_eq!(engine.published(&owner, "B").expect("published"), published);
+}

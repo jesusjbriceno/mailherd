@@ -31,7 +31,6 @@ CREATE TABLE IF NOT EXISTS runs (
   account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   generation INTEGER NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('pending','running','waiting','paused','complete','cancelled','failed')),
-  request_id TEXT NOT NULL,
   cutoff INTEGER NOT NULL,
   cursor TEXT,
   version INTEGER NOT NULL DEFAULT 0,
@@ -46,6 +45,14 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE INDEX IF NOT EXISTS runs_by_account ON runs(account, id);
 CREATE UNIQUE INDEX IF NOT EXISTS runs_one_active ON runs(account)
   WHERE state IN ('pending','running','waiting','paused');
+CREATE TABLE IF NOT EXISTS requests (
+  account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  generation INTEGER NOT NULL,
+  request_id TEXT NOT NULL,
+  cutoff INTEGER NOT NULL,
+  run_id TEXT NOT NULL,
+  PRIMARY KEY (account, generation, request_id)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS messages (
   run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
   remote_id TEXT NOT NULL,
