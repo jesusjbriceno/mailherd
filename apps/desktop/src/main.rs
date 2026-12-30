@@ -63,12 +63,16 @@ fn add_gmail(
     service: State<'_, Service>,
     account: Option<&str>,
 ) -> Result<bool, ServiceError> {
-    let picked = app
+    let mut dialog = app
         .dialog()
         .file()
         .set_title("Elige el archivo descargado de Google")
-        .add_filter("Archivo de Google (.json)", &["json"])
-        .blocking_pick_file();
+        .add_filter("Archivo de Google (.json)", &["json"]);
+    // Where the browser leaves it.
+    if let Ok(downloads) = app.path().download_dir() {
+        dialog = dialog.set_directory(downloads);
+    }
+    let picked = dialog.blocking_pick_file();
     let Some(picked) = picked else {
         return Ok(false);
     };
