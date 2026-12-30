@@ -35,8 +35,20 @@ Si PowerShell no permite ejecutar el lanzador de npm, usa el comando directo. Pa
 
 El [verificador](../../tools/verify.mjs) considera archivos seguidos y nuevos sin ignorar. Comprueba los enlaces relativos simples usados en los documentos y las referencias HTML estáticas. No visita destinos externos ni valida visualmente los SVG. Complementa el resultado con el [recorrido de interfaz](../09-interface/README.md). Para comparar rendimiento conserva todas las muestras y las condiciones del [protocolo](../05-technology/mediciones.md).
 
+## Motor y aplicación de escritorio
+
+El [motor](../../crates/engine/src/lib.rs) y la [aplicación](../../apps/desktop/src/main.rs) son la base de la decisión [ADR 0003](../adr/0003-aplicacion-de-escritorio.md). Solo usan cuentas inventadas y todavía no hay una versión publicada. Hacen falta Rust estable y un compilador de C para SQLite.
+
+| Comando | Efecto |
+| --- | --- |
+| `cargo test` | Prueba el motor, con cierres forzados de un proceso real. No necesita la interfaz. |
+| `cargo clippy --all-targets -- -D warnings` | Revisa el motor sin admitir avisos. |
+| `tauri build --bundles nsis` | Genera el instalador desde `apps/desktop` en Windows con la CLI de Tauri 2. |
+
+La compilación cruzada desde Linux con `x86_64-pc-windows-gnullvm` añade `--config tauri.gnullvm.conf.json`, que incluye la biblioteca de WebView2. Antes hay que ejecutar una vez `cargo build --release` para el mismo destino, porque ese paso genera la biblioteca. Es una vía de ensayo. El instalador no está firmado y Smart App Control puede bloquearlo.
+
 ## Integración y relevo
 
-El [flujo de GitHub Actions](../../.github/workflows/verify.yml) ejecuta las pruebas rápidas y genera la demo en Linux, Windows y macOS. El trabajo usa permisos de lectura, sin credenciales de Git persistentes. La preparación del ejecutor necesita red. Las mediciones de carga quedan fuera del flujo.
+El [flujo de GitHub Actions](../../.github/workflows/verify.yml) ejecuta las pruebas rápidas y del motor y genera la demo en Linux, Windows y macOS. El trabajo usa permisos de lectura, sin credenciales de Git persistentes. La preparación del ejecutor necesita red. Las mediciones de carga quedan fuera del flujo.
 
 Al cambiar de entorno o de agente, comunicar rama, revisión, cambios sin confirmar, versión de Node, pruebas y fallos pendientes. En un árbol compartido, coordinar quién modifica cada archivo antes de preparar el índice. Revisar `git status -sbuall`, `git diff --check` y `git diff --cached --check`. Inspeccionar también los archivos nuevos y confirmar que no se incluyen informes privados ni datos reales. Tras consolidar, repetir la verificación en un clon limpio de la revisión publicada.

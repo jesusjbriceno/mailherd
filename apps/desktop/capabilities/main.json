@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "Closed list of operations for the main window",
+  "windows": ["main"],
+  "permissions": ["allow-overview", "allow-setup-sample", "allow-start", "allow-pause", "allow-resume", "allow-quit"]
+}

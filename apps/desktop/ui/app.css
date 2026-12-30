@@ -1,0 +1,14 @@
+/* Differences from the shared panel styles only. */
+body { min-height: 100vh; }
+header .logo { height: auto; margin: 0; }
+header .logo img { width: 150px; }
+progress { width: 100%; height: 12px; margin-top: 14px; accent-color: var(--coral); }
+.figures { display: grid; grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); gap: 14px; margin: 18px 0 0; }
+.figures dt { font-size: 13px; color: var(--muted); }
+.figures dd { margin: 0; font: 750 22px/1.2 var(--mh-display); }
+.senders { margin: 14px 0 0; padding: 0; list-style: none; font-size: 14px; }
+.senders li { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.start { max-width: 620px; margin: 6vh auto; text-align: center; }
+.start img { width: 130px; margin: auto; display: block; }
+.start p { margin: 12px 0 22px; }
+@media (max-width: 760px) { .grid { grid-template-columns: minmax(0, 1fr); } }

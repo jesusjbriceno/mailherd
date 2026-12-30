@@ -30,6 +30,8 @@ go.work.sum
 .env
 
 /target/
+/apps/desktop/ui/brand/
+/apps/desktop/gen/
 
 # Editor/IDE
 # .idea/

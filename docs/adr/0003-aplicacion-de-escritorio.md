@@ -1,6 +1,6 @@
 # ADR 0003 · Aplicación de escritorio con Rust y Tauri
 
-**Estado aceptado con condición · 30 de diciembre de 2026.** Pendiente de superar el ensayo en Windows descrito al final.
+**Estado aceptado con condición · 30 de diciembre de 2026.** El ensayo en Windows está superado en parte. Faltan la actualización y la desinstalación.
 
 ## Contexto y evidencia
 
@@ -32,11 +32,29 @@ Adoptamos Rust con Tauri 2 y SQLite local. Empezamos por Windows x64 y mantenemo
 
 Los [ADR 0001](0001-proceso-modular.md) y [0002](0002-confirmacion-de-lotes.md) siguen vigentes. El proceso modular vive ahora dentro de la aplicación. Los laboratorios de JavaScript quedan como referencia y sus resultados esperados se comprueban también en Rust.
 
-Tauri genera instaladores EXE y MSI. Microsoft Store exige que estos formatos lleven firma del editor. Queda por comprobar un paquete MSIX, que la tienda firma sin coste. Hasta entonces, las compilaciones de prueba no están firmadas y Windows mostrará un aviso.
+Tauri genera instaladores EXE y MSI. Microsoft Store exige que estos formatos lleven firma del editor. Queda por comprobar un paquete MSIX, que la tienda firma sin coste. Hasta entonces, las compilaciones de prueba no están firmadas y Windows puede avisar o bloquearlas.
 
 ## Condición y revisión
 
 El ensayo usa datos sintéticos y cuatro cuentas ficticias. Debe instalarse sin permisos de administrador, terminar por completo el proceso a mitad del inventario, reabrir y terminar con doce mensajes, actualizarse conservando los datos y desinstalarse. Si falla algo esencial sin solución razonable, volver a comparar con Electron. Revisar también si la interfaz diverge entre sistemas o si la distribución firmada resulta inviable.
+
+### Resultado parcial del 30 de diciembre
+
+Probado en Windows 11 Pro con la [aplicación](../../apps/desktop/src/main.rs) compilada desde Linux y ejecutada sin instalar.
+
+| Comprobación | Resultado |
+| --- | --- |
+| Cierre forzado a mitad y reapertura | Conserva 6, 2, 6 y 2 mensajes y termina con 12, 2, 12 y 2 |
+| Memoria privada en la bandeja, sin ventana | 5,8 MB y ningún proceso del navegador |
+| Memoria privada con la ventana abierta | 5,9 MB propios y 153 MB del navegador integrado |
+| Puertos en escucha | Ninguno |
+| Segunda ejecución y salida completa | Un solo proceso y ninguno al salir |
+| Instalador | 2,8 MB. Una compilación mínima anterior se instaló sin permisos de administrador |
+| Desinstalación | Bloqueada en esa compilación mínima. Smart App Control estaba activo e impidió ejecutar el desinstalador temporal sin firma |
+
+Es una medida por caso, con datos sintéticos. Las cifras de Electron son de Linux y usan otra métrica, por lo que no se comparan de forma directa.
+
+El bloqueo no depende de Tauri. Afecta a cualquier instalador sin firma, así que la firma es un requisito de la primera versión pública. La vía preferida es un paquete MSIX firmado por Microsoft Store, aún sin comprobar con esta aplicación. No se debe desactivar Smart App Control para probar. La actualización y la desinstalación se ensayan en Windows Sandbox.
 
 ## Referencias
 

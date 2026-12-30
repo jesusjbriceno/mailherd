@@ -9,7 +9,7 @@
 
 MailHerd is a free software project for organizing several inboxes from your own computer while keeping your preferred mail client. Gmail, Outlook and IMAP are target providers. The design works without an AI service.
 
-**Status · Design stage.** The repository includes documentation, visual assets and a [synthetic storage benchmark](docs/05-technology/mediciones.md) (Spanish). No backend is deployed and no mailboxes are connected. The first milestone is an installable desktop app that takes a read-only inventory of your Gmail accounts. It will start on Windows with [Rust and Tauri (Spanish)](docs/adr/0003-aplicacion-de-escritorio.md). There are no releases to download yet.
+**Status · Design stage.** The repository includes documentation, visual assets and a [synthetic storage benchmark](docs/05-technology/mediciones.md) (Spanish). The [desktop prototype (Spanish)](docs/11-environment/README.md) inventories four fictitious accounts. No backend is deployed and no mailboxes are connected. The first milestone is an installable desktop app that takes a read-only inventory of your Gmail accounts. It will start on Windows with [Rust and Tauri (Spanish)](docs/adr/0003-aplicacion-de-escritorio.md). There are no releases to download yet.
 
 **Try the [offline interface prototype](docs/09-interface/README.md).** Open [index.html](docs/09-interface/index.html) from a local clone to explore two simulated accounts, inspect proposals and edit rules. Reloading resets the demo.
 
