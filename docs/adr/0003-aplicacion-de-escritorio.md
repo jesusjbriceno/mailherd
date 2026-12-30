@@ -1,6 +1,6 @@
 # ADR 0003 · Aplicación de escritorio con Rust y Tauri
 
-**Estado aceptado con condición · 30 de diciembre de 2026.** El ensayo en Windows está superado en parte. Faltan la actualización y la desinstalación.
+**Estado aceptado con condición · 30 de diciembre de 2026.** El ensayo funcional en Windows está superado con datos sintéticos. Falta comprobar la distribución firmada.
 
 ## Contexto y evidencia
 
@@ -38,7 +38,7 @@ Tauri genera instaladores EXE y MSI. Microsoft Store exige que estos formatos ll
 
 El ensayo usa datos sintéticos y cuatro cuentas ficticias. Debe instalarse sin permisos de administrador, terminar por completo el proceso a mitad del inventario, reabrir y terminar con doce mensajes, actualizarse conservando los datos y desinstalarse. Si falla algo esencial sin solución razonable, volver a comparar con Electron. Revisar también si la interfaz diverge entre sistemas o si la distribución firmada resulta inviable.
 
-### Resultado parcial del 30 de diciembre
+### Resultado del 30 de diciembre
 
 Probado en Windows 11 Pro con la [aplicación](../../apps/desktop/src/main.rs) compilada desde Linux y ejecutada sin instalar.
 
@@ -57,6 +57,20 @@ Es una medida por caso, con datos sintéticos. Las cifras de Electron son de Lin
 Ese mismo día, Smart App Control bloqueó también la aplicación en una compilación posterior, con cambios menores en el motor. La tabla corresponde a la compilación anterior. Sin firma, que el programa se ejecute depende de cada compilación.
 
 El bloqueo no depende de Tauri. Afecta a cualquier instalador sin firma, así que la firma es un requisito de la primera versión pública. La vía preferida es un paquete MSIX firmado por Microsoft Store, aún sin comprobar con esta aplicación. No se debe desactivar Smart App Control para probar. La actualización y la desinstalación se ensayan en Windows Sandbox.
+
+#### Instalación, actualización y desinstalación
+
+Probado en Windows Sandbox con los instaladores 0.1.0 y 0.1.1 de la misma revisión, sin firma y con las cuatro cuentas ficticias.
+
+| Comprobación | Resultado |
+| --- | --- |
+| Instalación de 0.1.0 | Correcta |
+| Cierre forzado a mitad | Conserva 6, 2, 6 y 2 mensajes |
+| Actualización a 0.1.1 | Los archivos de la base de datos no cambian |
+| Reapertura | Continúa los mismos cuatro recorridos y termina con 12, 2, 12 y 2. La base supera la comprobación de integridad |
+| Desinstalación | Retira programa, registro y procesos. Conserva los datos locales |
+
+El entorno aislado permitió ejecutar los instaladores sin firma. No demuestra que funcionen en un equipo con Smart App Control ni sustituye la prueba del paquete firmado. La memoria no se volvió a medir en esta compilación.
 
 ## Referencias
 

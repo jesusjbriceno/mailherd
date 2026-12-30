@@ -21,11 +21,11 @@ Las versiones son objetivos de planificación. No se ha publicado una versión f
 | MH-P14 | [Especificación ejecutable del inventario](docs/12-poc/README.md) | Simulación local |
 | MH-P15 | Revisión independiente de MH-P00 a MH-P14 | Completada |
 | MH-P16 | [Aplicación de escritorio](docs/adr/0003-aplicacion-de-escritorio.md) y [acceso a Gmail](docs/13-gmail/README.md) | Decisión condicionada y borrador |
-| MH-P17 | [Motor en Rust](crates/engine/src/lib.rs) y [prototipo de escritorio](apps/desktop/src/main.rs) | Recuperación probada en Windows. Faltan actualización, desinstalación y firma |
+| MH-P17 | [Motor en Rust](crates/engine/src/lib.rs) y [prototipo de escritorio](apps/desktop/src/main.rs) | Recuperación, actualización y desinstalación probadas en Windows. Falta la firma |
 
 ## Próxima tarea
 
-Ensayar la actualización y la desinstalación en Windows Sandbox y comprobar un paquete MSIX para Microsoft Store. Después, preparar el primer ensayo autorizado con Gmail.
+Preparar el conector de Gmail de solo lectura con un servidor simulado y, después, el primer ensayo autorizado con una cuenta. Comprobar un paquete MSIX cuando esté disponible la cuenta de Microsoft Store.
 
 ## Hitos funcionales tentativos
 
