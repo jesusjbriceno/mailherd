@@ -1517,6 +1517,7 @@ fn a_failed_reconnection_leaves_the_account_reading() {
     assert_eq!(error, map_vault(VaultError::Protect));
     let info = service.overview().expect("overview")[0].account.clone();
     assert_eq!(info.state, "connected");
+    assert!(service.inner.has_worker(&account.id), "it keeps reading");
     service.start(&account.id, "again").expect("start");
     wait_until("second inventory", || {
         report_for(&service, &account.id).complete

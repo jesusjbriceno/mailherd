@@ -409,11 +409,14 @@ impl Service {
         }
         // The browser step takes minutes: the account may have changed meanwhile.
         let _accounts = self.inner.lock_accounts();
-        let existing = self
-            .inner
-            .engine
-            .accounts(&owner)
-            .map_err(map_engine)?
+        let accounts = match self.inner.engine.accounts(&owner) {
+            Ok(accounts) => accounts,
+            Err(error) => {
+                // Without the accounts nothing is revoked: a working one may share it.
+                return Err(ServiceError::GrantKept(Box::new(map_engine(error))));
+            }
+        };
+        let existing = accounts
             .into_iter()
             .find(|account| account.id == account_id);
         let connected = existing
@@ -446,9 +449,16 @@ impl Service {
     /// After a failed attempt a connected account goes on with whichever
     /// credential is saved; any other one stays disconnected without one.
     fn undo_connect(&self, id: &str, was_connected: bool) {
-        let Ok(info) = self.account_info(id) else {
-            let _ = self.inner.delete_credential(id);
-            return;
+        let info = match self.account_info(id) {
+            Ok(info) => info,
+            // Only a new account can be missing. On a read error the start-up
+            // cleanup decides, so that a connected account keeps its credential.
+            Err(error) => {
+                if error == ServiceError::Denied {
+                    let _ = self.inner.delete_credential(id);
+                }
+                return;
+            }
         };
         if was_connected {
             let _ = self.spawn_worker_for(&info);
@@ -541,7 +551,8 @@ impl Service {
     }
 
     pub fn disconnect(&self, account: &str) -> Result<DisconnectResult, ServiceError> {
-        let accounts = self.inner.lock_accounts();
+        // Held while revoking: Google would also revoke a connection made meanwhile.
+        let _accounts = self.inner.lock_accounts();
         let info = self.account_info(account)?;
         let updated = self
             .inner
@@ -558,7 +569,6 @@ impl Service {
             let loaded = self.inner.vault.load(account);
             (loaded.ok().flatten(), self.inner.vault.delete(account))
         };
-        drop(accounts);
         let revoked = match credential {
             Some(credential) => self.inner.connector.revoke(&credential).is_ok(),
             None => false,
