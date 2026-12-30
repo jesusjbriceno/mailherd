@@ -43,6 +43,9 @@ pub enum ProviderError {
     Interrupted,
     #[error("malformed response")]
     Malformed,
+    /// Message disappeared between listing and reading (S6).
+    #[error("message not found")]
+    NotFound,
 }
 
 /// Read-only mail provider. Implemented by real connectors (future) and the

@@ -63,6 +63,7 @@ pub enum Fault {
     CursorExpired,
     Interrupted,
     Malformed,
+    NotFound,
 }
 
 impl From<Fault> for ProviderError {
@@ -73,6 +74,7 @@ impl From<Fault> for ProviderError {
             Fault::CursorExpired => ProviderError::CursorExpired,
             Fault::Interrupted => ProviderError::Interrupted,
             Fault::Malformed => ProviderError::Malformed,
+            Fault::NotFound => ProviderError::NotFound,
         }
     }
 }
@@ -165,7 +167,11 @@ impl MailProvider for SyntheticProvider {
         if start > self.rows.len() {
             return Err(ProviderError::CursorExpired);
         }
-        let limit = if limit == 0 { self.page_size } else { limit };
+        let limit = if limit == 0 {
+            self.page_size
+        } else {
+            limit.min(self.page_size)
+        };
         let end = (start + limit).min(self.rows.len());
         let ids = self.rows[start..end].iter().map(|r| r.id.clone()).collect();
         let next = if end >= self.rows.len() {

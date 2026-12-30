@@ -34,11 +34,14 @@ pub struct EngineConfig {
 
 impl Default for EngineConfig {
     fn default() -> Self {
+        // Gmail allows about 300 metadata reads per minute, so a page of 50
+        // costs about 10 s of quota. The 120 s reservation still fits at 2 s per
+        // read: a shorter one would discard every page on a slow network.
         EngineConfig {
-            page_size: 6,
+            page_size: 50,
             max_retries: 2,
             retry_waits_ms: vec![1000, 2000],
-            reservation_ttl_ms: 30_000,
+            reservation_ttl_ms: 120_000,
         }
     }
 }
@@ -686,13 +689,15 @@ impl Engine {
 
     /// One work cycle: reserve in a short transaction, network calls outside
     /// any transaction, then a conditional commit (or a conditional failure
-    /// record). Network-less with the synthetic provider.
-    pub fn step(
+    /// record). The clock is sampled again after the provider calls, so time
+    /// spent on the network counts for expiry and waits (S7).
+    pub fn step_with_clock<F: FnMut() -> i64>(
         &self,
         account: &str,
         provider: &mut dyn MailProvider,
-        now: i64,
+        mut clock: F,
     ) -> Result<Report, EngineError> {
+        let now = clock();
         let Some(work) = self.reserve(account, now)? else {
             return self.report(&self.owner_access(), account);
         };
@@ -704,8 +709,10 @@ impl Engine {
             version: work.version,
             error,
         };
-        let result = match fetch(provider, work.cursor.as_deref(), self.config.page_size) {
-            Err(error) => self.record_failure(failure(error), now),
+        let fetched = fetch(provider, work.cursor.as_deref(), self.config.page_size);
+        let after = clock();
+        let result = match fetched {
+            Err(error) => self.record_failure(failure(error), after),
             Ok((messages, next_cursor)) => {
                 let batch = CommitBatch {
                     account: work.account.clone(),
@@ -717,12 +724,12 @@ impl Engine {
                     next_cursor,
                     messages,
                 };
-                match self.commit_batch(batch, now) {
+                match self.commit_batch(batch, after) {
                     Ok(
                         CommitOutcome::Committed { report } | CommitOutcome::Duplicate { report },
                     ) => Ok(report),
                     Err(EngineError::Storage(_)) => {
-                        self.record_storage_failure(failure(ProviderError::Interrupted), now)
+                        self.record_storage_failure(failure(ProviderError::Interrupted), after)
                     }
                     Err(error) => Err(error),
                 }
@@ -733,6 +740,16 @@ impl Engine {
             Err(EngineError::Stale) => self.report(&self.owner_access(), account),
             other => other,
         }
+    }
+
+    /// One work cycle with a fixed clock, for deterministic callers.
+    pub fn step(
+        &self,
+        account: &str,
+        provider: &mut dyn MailProvider,
+        now: i64,
+    ) -> Result<Report, EngineError> {
+        self.step_with_clock(account, provider, || now)
     }
 
     /// Test support for real process-kill tests. Aborts the process at the
@@ -845,10 +862,21 @@ fn fetch(
     cursor: Option<&str>,
     limit: usize,
 ) -> Result<(Vec<Metadata>, Option<String>), ProviderError> {
-    let page = provider.list_page(cursor, limit)?;
+    let page = provider
+        .list_page(cursor, limit)
+        .map_err(|error| match error {
+            // Only a metadata read can legitimately find a deleted message (S6).
+            ProviderError::NotFound => ProviderError::Malformed,
+            other => other,
+        })?;
     let mut messages = Vec::with_capacity(page.ids.len());
     for id in &page.ids {
-        let message = provider.get_metadata(id)?;
+        let message = match provider.get_metadata(id) {
+            Ok(message) => message,
+            // Deleted between listing and reading: explicitly skipped, not counted.
+            Err(ProviderError::NotFound) => continue,
+            Err(error) => return Err(error),
+        };
         // SQLite stores signed integers; a larger size cannot be genuine.
         let oversized = message
             .estimated_bytes
@@ -1129,6 +1157,6 @@ fn cause_code(error: &ProviderError) -> &'static str {
         ProviderError::Revoked => "revoked",
         ProviderError::CursorExpired => "cursor-expired",
         ProviderError::Interrupted => "interrupted",
-        ProviderError::Malformed => "malformed",
+        ProviderError::Malformed | ProviderError::NotFound => "malformed",
     }
 }

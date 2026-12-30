@@ -7,12 +7,14 @@
 //!
 //! Time is always passed in by the caller: the engine owns no clock.
 
+mod backoff;
 mod engine;
 mod provider;
 mod report;
 mod store;
 mod synthetic;
 
+pub use backoff::storage_retry_delay;
 pub use engine::{
     AbortPoint, AccountInfo, CommitBatch, CommitOutcome, Engine, EngineConfig, EngineError,
     Failure, OwnerAccess, Reservation, RunStart, Status,

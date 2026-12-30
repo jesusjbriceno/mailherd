@@ -2,7 +2,9 @@
 //! It opens no ports. This build only knows fictitious accounts.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use mailherd_engine::{AccountInfo, Engine, EngineError, Report, SAMPLE_CUTOFF, SyntheticProvider};
+use mailherd_engine::{
+    AccountInfo, Engine, EngineError, Report, SAMPLE_CUTOFF, SyntheticProvider, storage_retry_delay,
+};
 use serde::Serialize;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -108,18 +110,31 @@ fn now() -> i64 {
 /// Reads one page of every account per round and sleeps when nothing is left.
 fn work(engine: Engine, wake: Receiver<()>) {
     let owner = engine.owner_access();
+    let mut failures: u32 = 0;
     loop {
         let accounts = engine.accounts(&owner);
         // A storage error may be temporary, so it also asks for another round.
+        let mut failed = matches!(&accounts, Err(EngineError::Storage(_)));
         let mut pending = accounts.is_err();
         for account in accounts.unwrap_or_default() {
             let mut provider = SyntheticProvider::csv(&account.id);
-            pending |= match engine.step(&account.id, &mut provider, now()) {
+            pending |= match engine.step_with_clock(&account.id, &mut provider, now) {
                 Ok(report) => matches!(report.status.as_str(), "pending" | "partial" | "waiting"),
-                Err(error) => matches!(error, EngineError::Storage(_)),
+                Err(error) => {
+                    let storage = matches!(error, EngineError::Storage(_));
+                    failed |= storage;
+                    storage
+                }
             };
         }
-        let woken = if pending {
+        if failed {
+            failures = failures.saturating_add(1);
+        } else {
+            failures = 0;
+        }
+        let woken = if failed {
+            wake.recv_timeout(storage_retry_delay(failures))
+        } else if pending {
             wake.recv_timeout(PAGE_INTERVAL)
         } else {
             wake.recv().map_err(|_| RecvTimeoutError::Disconnected)
