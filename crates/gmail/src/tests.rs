@@ -1,15 +1,18 @@
 use super::*;
+use crate::oauth::{AUTH_URI, REVOKE_URI, SCOPE, TOKEN_URI};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use mailherd_engine::{
     Engine, EngineConfig, MailProvider, Metadata, Page, ProviderError, SyntheticProvider,
 };
+use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 const SECRET_TOKEN: &str = "ya29.SENTINEL-TOKEN-NEVER-LEAK";
 
@@ -151,6 +154,7 @@ struct Recorded {
     path: String,
     query: String,
     headers: Vec<(String, String)>,
+    body: String,
 }
 
 impl Recorded {
@@ -166,6 +170,19 @@ impl Recorded {
             .split('&')
             .filter(|p| !p.is_empty())
             .any(|p| p.split_once('=').map_or(p, |(k, _)| k) == key)
+    }
+
+    fn form_pairs(&self) -> Vec<(String, String)> {
+        form_urlencoded::parse(self.body.as_bytes())
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect()
+    }
+
+    fn form_value(&self, key: &str) -> Option<String> {
+        self.form_pairs()
+            .into_iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v)
     }
 }
 
@@ -242,20 +259,20 @@ impl Drop for TestServer {
 fn read_request(stream: &mut TcpStream) -> Option<Recorded> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 1024];
-    loop {
+    let header_end = loop {
         let n = stream.read(&mut chunk).ok()?;
         if n == 0 {
-            break;
+            return None;
         }
         buf.extend_from_slice(&chunk[..n]);
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            break;
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
         }
         if buf.len() > 64 * 1024 {
             return None;
         }
-    }
-    let head = String::from_utf8_lossy(&buf);
+    };
+    let head = String::from_utf8_lossy(&buf[..header_end]);
     let mut lines = head.split("\r\n");
     let request_line = lines.next()?;
     let mut parts = request_line.split_whitespace();
@@ -271,14 +288,31 @@ fn read_request(stream: &mut TcpStream) -> Option<Recorded> {
             headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
         }
     }
+    let content_length = headers
+        .iter()
+        .find(|(name, _)| name == "content-length")
+        .and_then(|(_, value)| value.parse::<usize>().ok())
+        .unwrap_or(0);
+    if content_length > 1024 * 1024 {
+        return None;
+    }
+    let mut body = buf[header_end + 4..].to_vec();
+    while body.len() < content_length {
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    body.truncate(content_length);
     Some(Recorded {
         method,
         path: path.to_string(),
         query: query.to_string(),
         headers,
+        body: String::from_utf8_lossy(&body).into_owned(),
     })
 }
-
 fn write_response(stream: &mut TcpStream, response: Response) {
     let reason = match response.status {
         200 => "OK",
@@ -287,7 +321,9 @@ fn write_response(stream: &mut TcpStream, response: Response) {
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        408 => "Request Timeout",
         429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         503 => "Service Unavailable",
         _ => "Status",
@@ -1011,6 +1047,36 @@ fn network_5xx_and_timeout_are_interrupted() {
 }
 
 #[test]
+fn status_408_is_interrupted() {
+    let server = TestServer::start();
+    server.enqueue([Response::new(408), Response::new(408)]);
+    let mut provider = provider_at(&server, FakeTokens::new(SECRET_TOKEN));
+    assert_eq!(
+        provider.list_page(None, 6).unwrap_err(),
+        ProviderError::Interrupted
+    );
+    assert_eq!(
+        provider.get_metadata("m1").unwrap_err(),
+        ProviderError::Interrupted
+    );
+}
+
+#[test]
+fn tls_and_transport_faults_are_interrupted_not_malformed() {
+    for error in [
+        ureq::Error::Tls("handshake failed"),
+        ureq::Error::ConnectionFailed,
+        ureq::Error::HostNotFound,
+    ] {
+        assert_eq!(map_transport_error(error), ProviderError::Interrupted);
+    }
+    assert_eq!(
+        map_transport_error(ureq::Error::TooManyRedirects),
+        ProviderError::Malformed
+    );
+}
+
+#[test]
 fn a_cut_403_is_interrupted_not_revoked() {
     let server = TestServer::start();
     let mut cut = Response::json(403, "{\"error\"");
@@ -1298,4 +1364,873 @@ fn synthetic_provider_still_satisfies_mail_provider() {
     let page = provider.list_page(None, 6).expect("list");
     assert_eq!(page.ids, vec!["m01", "m02"]);
     let _: Metadata = provider.get_metadata("m01").expect("metadata");
+}
+
+const OAUTH_CLIENT_ID: &str = "desktop-client-id.apps.googleusercontent.com";
+const OAUTH_CLIENT_SECRET: &str = "GOCSPX-SENTINEL-CLIENT-SECRET";
+const OAUTH_ACCESS: &str = "ya29.OAUTH-ACCESS-SENTINEL";
+const OAUTH_REFRESH: &str = "1//OAUTH-REFRESH-SENTINEL";
+
+fn installed_json(extra: &str) -> String {
+    format!(
+        r#"{{"installed":{{"client_id":"{OAUTH_CLIENT_ID}","client_secret":"{OAUTH_CLIENT_SECRET}","auth_uri":"{AUTH_URI}","token_uri":"{TOKEN_URI}"{extra}}}}}"#
+    )
+}
+
+fn client_config(server: &TestServer) -> ClientConfig {
+    ClientConfig::from_json(installed_json("").as_bytes())
+        .expect("client config")
+        .with_test_origin(server.addr)
+}
+
+struct AuthUrl {
+    port: u16,
+    state: String,
+    redirect_uri: String,
+    challenge: String,
+}
+
+fn parse_auth_url(url: &str) -> AuthUrl {
+    let prefix = format!("{AUTH_URI}?");
+    assert!(url.starts_with(&prefix), "unexpected auth url: {url}");
+    let query = &url[prefix.len()..];
+    let pairs: Vec<(String, String)> = form_urlencoded::parse(query.as_bytes())
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    let value = |key: &str| -> String {
+        let matches: Vec<&String> = pairs
+            .iter()
+            .filter(|(k, _)| k == key)
+            .map(|(_, v)| v)
+            .collect();
+        assert_eq!(matches.len(), 1, "query parameter {key} in {url}");
+        matches[0].clone()
+    };
+    let redirect_uri = value("redirect_uri");
+    let port = redirect_uri
+        .strip_prefix("http://127.0.0.1:")
+        .expect("loopback redirect")
+        .parse::<u16>()
+        .expect("port");
+    AuthUrl {
+        port,
+        state: value("state"),
+        redirect_uri,
+        challenge: value("code_challenge"),
+    }
+}
+
+fn callback_request(port: u16, state: &str, code: &str) -> String {
+    format!(
+        "GET /?code={code}&state={state} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    )
+}
+
+fn send_callback(port: u16, request: &str) -> Option<String> {
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).ok()?;
+    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    stream.write_all(request.as_bytes()).ok()?;
+    stream.flush().ok()?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response).ok()?;
+    Some(response)
+}
+
+fn status_code(response: &str) -> u16 {
+    response
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0)
+}
+
+fn token_json(
+    access: &str,
+    refresh: Option<&str>,
+    scope: Option<&str>,
+    expires_in: u64,
+    token_type: &str,
+) -> String {
+    let mut value = serde_json::json!({
+        "access_token": access,
+        "token_type": token_type,
+        "expires_in": expires_in,
+    });
+    if let Some(refresh) = refresh {
+        value["refresh_token"] = serde_json::json!(refresh);
+    }
+    if let Some(scope) = scope {
+        value["scope"] = serde_json::json!(scope);
+    }
+    value.to_string()
+}
+
+fn valid_token_response() -> Response {
+    Response::json(
+        200,
+        token_json(
+            OAUTH_ACCESS,
+            Some(OAUTH_REFRESH),
+            Some(SCOPE),
+            3600,
+            "Bearer",
+        ),
+    )
+}
+
+fn complete_exchange(
+    server: &TestServer,
+    responses: Vec<Response>,
+) -> Result<OAuthTokens, OAuthError> {
+    server.enqueue(responses);
+    let (auth, url) = Authorization::start(client_config(server)).expect("start");
+    let parts = parse_auth_url(&url);
+    let handle = thread::spawn(move || auth.wait(Duration::from_secs(2), || false));
+    let reply = send_callback(
+        parts.port,
+        &callback_request(parts.port, &parts.state, "CODE-MARKER-123"),
+    )
+    .expect("callback");
+    assert_eq!(status_code(&reply), 200, "reply: {reply}");
+    handle.join().expect("wait thread")
+}
+
+fn listener_closed(port: u16) -> bool {
+    TcpStream::connect_timeout(
+        &SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+        Duration::from_millis(200),
+    )
+    .is_err()
+}
+
+#[test]
+fn oauth_constants_are_fixed_google_endpoints_and_metadata_scope() {
+    assert_eq!(AUTH_URI, "https://accounts.google.com/o/oauth2/v2/auth");
+    assert_eq!(TOKEN_URI, "https://oauth2.googleapis.com/token");
+    assert_eq!(REVOKE_URI, "https://oauth2.googleapis.com/revoke");
+    assert_eq!(SCOPE, "https://www.googleapis.com/auth/gmail.metadata");
+}
+
+#[test]
+fn client_config_accepts_installed_clients_and_rejects_web_and_invalid_files() {
+    let valid = ClientConfig::from_json(installed_json("").as_bytes()).expect("installed");
+    assert_eq!(valid.client_id(), OAUTH_CLIENT_ID);
+    assert_eq!(valid.client_secret().expose_secret(), OAUTH_CLIENT_SECRET);
+    assert!(!format!("{valid:?}").contains(OAUTH_CLIENT_SECRET));
+
+    let minimal = format!(
+        r#"{{"installed":{{"client_id":"{OAUTH_CLIENT_ID}","client_secret":"{OAUTH_CLIENT_SECRET}"}}}}"#
+    );
+    ClientConfig::from_json(minimal.as_bytes()).expect("no uri fields");
+
+    let web = format!(
+        r#"{{"web":{{"client_id":"{OAUTH_CLIENT_ID}","client_secret":"{OAUTH_CLIENT_SECRET}"}}}}"#
+    );
+    assert_eq!(
+        ClientConfig::from_json(web.as_bytes()).unwrap_err(),
+        OAuthError::WebClient
+    );
+
+    let bad_files: Vec<Vec<u8>> = vec![
+        b"not json".to_vec(),
+        b"[]".to_vec(),
+        b"{}".to_vec(),
+        br#"{"installed":[]}"#.to_vec(),
+        br#"{"installed":{}}"#.to_vec(),
+        r#"{"installed":{"client_id":"id"}}"#.as_bytes().to_vec(),
+        r#"{"installed":{"client_secret":"secret"}}"#.as_bytes().to_vec(),
+        br#"{"installed":{"client_id":"","client_secret":"secret"}}"#.to_vec(),
+        br#"{"installed":{"client_id":"id","client_secret":""}}"#.to_vec(),
+        installed_json("")
+            .replace(AUTH_URI, "https://evil.example/auth")
+            .into_bytes(),
+        installed_json("")
+            .replace(TOKEN_URI, "https://evil.example/token")
+            .into_bytes(),
+        br#"{"installed":{"client_id":"id","client_secret":"secret","auth_uri":42}}"#.to_vec(),
+        vec![b' '; 70 * 1024],
+    ];
+    for bytes in bad_files {
+        assert_eq!(
+            ClientConfig::from_json(&bytes).unwrap_err(),
+            OAuthError::InvalidFile,
+            "file: {:?}",
+            String::from_utf8_lossy(&bytes[..bytes.len().min(80)])
+        );
+    }
+}
+
+#[test]
+fn secret_debug_is_redacted_and_zeroize_clears_it() {
+    use zeroize::Zeroize;
+    let mut secret = Secret::new(OAUTH_CLIENT_SECRET);
+    assert_eq!(format!("{secret:?}"), "<redacted>");
+    assert_eq!(format!("{secret:#?}"), "<redacted>");
+    secret.zeroize();
+    assert_eq!(secret.expose_secret(), "");
+}
+
+#[test]
+fn oauth_agent_is_fixed_https_no_proxy_no_redirect_and_loopback_tests_only() {
+    let client = ClientConfig::from_json(installed_json("").as_bytes()).expect("client");
+    assert!(matches!(client.origin, crate::oauth::Origin::Production));
+    let config = client.agent.config();
+    assert!(config.https_only());
+    assert!(config.proxy().is_none());
+    assert_eq!(config.max_redirects(), 0);
+    assert!(config.timeouts().connect.unwrap() <= Duration::from_secs(15));
+    assert!(config.timeouts().global.unwrap() <= Duration::from_secs(15));
+
+    let server = TestServer::start();
+    let test_client = client.clone().with_test_origin(server.addr);
+    assert!(!test_client.agent.config().https_only());
+    assert!(matches!(test_client.origin, crate::oauth::Origin::Test(a) if a == server.addr));
+    for bad in [
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 12345),
+        SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 12345),
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)), 12345),
+    ] {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            client.clone().with_test_origin(bad)
+        }));
+        assert!(result.is_err(), "test origin must reject {bad}");
+    }
+}
+
+#[test]
+fn authorization_start_builds_pkce_url_on_loopback_without_granted_scopes() {
+    let client = ClientConfig::from_json(installed_json("").as_bytes()).expect("client");
+    let (first, first_url) = Authorization::start(client.clone()).expect("start");
+    let first_parts = parse_auth_url(&first_url);
+    let pairs: Vec<(String, String)> =
+        form_urlencoded::parse(first_url.split_once('?').expect("query").1.as_bytes())
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+    let value = |key: &str| -> String {
+        let matches: Vec<&String> = pairs
+            .iter()
+            .filter(|(k, _)| k == key)
+            .map(|(_, v)| v)
+            .collect();
+        assert_eq!(matches.len(), 1, "parameter {key}");
+        matches[0].clone()
+    };
+    assert_eq!(value("client_id"), OAUTH_CLIENT_ID);
+    assert_eq!(value("response_type"), "code");
+    assert_eq!(value("access_type"), "offline");
+    assert_eq!(value("prompt"), "consent");
+    assert_eq!(value("scope"), SCOPE);
+    assert_eq!(value("code_challenge_method"), "S256");
+    assert_eq!(
+        first_parts.redirect_uri,
+        format!("http://127.0.0.1:{}", first_parts.port)
+    );
+    assert!(!pairs.iter().any(|(k, _)| k == "include_granted_scopes"));
+    assert_eq!(
+        URL_SAFE_NO_PAD
+            .decode(&first_parts.state)
+            .expect("state")
+            .len(),
+        32
+    );
+    assert_eq!(
+        URL_SAFE_NO_PAD
+            .decode(&first_parts.challenge)
+            .expect("challenge")
+            .len(),
+        32
+    );
+    let probe = TcpStream::connect((Ipv4Addr::LOCALHOST, first_parts.port));
+    assert!(probe.is_ok(), "listener bound on loopback");
+
+    let (second, second_url) = Authorization::start(client).expect("second start");
+    let second_parts = parse_auth_url(&second_url);
+    assert_ne!(first_parts.state, second_parts.state);
+    assert_ne!(first_parts.challenge, second_parts.challenge);
+    drop(first);
+    drop(second);
+}
+
+#[test]
+fn wait_success_replies_static_page_and_exchanges_pkce_code() {
+    let server = TestServer::start();
+    server.enqueue([valid_token_response()]);
+    let (auth, url) = Authorization::start(client_config(&server)).expect("start");
+    let parts = parse_auth_url(&url);
+    let handle = thread::spawn(move || auth.wait(Duration::from_secs(2), || false));
+    let code = "CODE-MARKER-123";
+    let reply = send_callback(
+        parts.port,
+        &callback_request(parts.port, &parts.state, code),
+    )
+    .expect("callback");
+    assert_eq!(status_code(&reply), 200);
+    assert!(reply.contains("Ya puedes volver a MailHerd."));
+    assert!(!reply.to_ascii_lowercase().contains("<script"));
+    assert!(!reply.contains(code));
+    assert!(!reply.contains(&parts.state));
+    let lower = reply.to_ascii_lowercase();
+    assert!(lower.contains("cache-control: no-store"));
+    assert!(lower.contains("referrer-policy: no-referrer"));
+    assert!(lower.contains("content-security-policy: default-src 'none'"));
+    let mut tokens = handle.join().expect("wait thread").expect("tokens");
+    assert!(listener_closed(parts.port), "listener closed after success");
+
+    assert_eq!(
+        TokenSource::access_token(&mut tokens).expect("access"),
+        OAUTH_ACCESS
+    );
+    assert_eq!(tokens.refresh_token().expose_secret(), OAUTH_REFRESH);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "no refresh needed for fresh token");
+    let request = &requests[0];
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.path, "/token");
+    assert_eq!(
+        request.header("content-type"),
+        Some("application/x-www-form-urlencoded")
+    );
+    assert_eq!(request.form_value("code").as_deref(), Some(code));
+    assert_eq!(
+        request.form_value("client_id").as_deref(),
+        Some(OAUTH_CLIENT_ID)
+    );
+    assert_eq!(
+        request.form_value("client_secret").as_deref(),
+        Some(OAUTH_CLIENT_SECRET)
+    );
+    assert_eq!(
+        request.form_value("redirect_uri").as_deref(),
+        Some(parts.redirect_uri.as_str())
+    );
+    assert_eq!(
+        request.form_value("grant_type").as_deref(),
+        Some("authorization_code")
+    );
+    let verifier = request.form_value("code_verifier").expect("verifier");
+    let verifier_bytes = URL_SAFE_NO_PAD.decode(&verifier).expect("verifier b64");
+    assert_eq!(verifier_bytes.len(), 32);
+    let expected_challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    assert_eq!(expected_challenge, parts.challenge);
+}
+
+#[test]
+fn wait_rejects_invalid_callbacks_without_ending_the_wait() {
+    let server = TestServer::start();
+    server.enqueue([valid_token_response()]);
+    let (auth, url) = Authorization::start(client_config(&server)).expect("start");
+    let parts = parse_auth_url(&url);
+    let handle = thread::spawn(move || auth.wait(Duration::from_secs(3), || false));
+
+    let host = format!("127.0.0.1:{}", parts.port);
+    let invalid_requests = vec![
+        format!(
+            "POST /?code=x&state={} HTTP/1.1\r\nHost: {host}\r\n\r\n",
+            parts.state
+        ),
+        format!(
+            "GET /other?code=x&state={} HTTP/1.1\r\nHost: {host}\r\n\r\n",
+            parts.state
+        ),
+        format!(
+            "GET /?code=x&state={} HTTP/1.1\r\nHost: localhost:{}\r\n\r\n",
+            parts.state, parts.port
+        ),
+        format!(
+            "GET /?code=x&state={} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+            parts.state,
+            parts.port + 1
+        ),
+        format!(
+            "GET /?code=x&state={} HTTP/1.1\r\nHost: {host}\r\nHost: {host}\r\n\r\n",
+            parts.state
+        ),
+        format!("GET /?code=x&state=wrong HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+        format!(
+            "GET /?code=x&state={0}&state={0} HTTP/1.1\r\nHost: {host}\r\n\r\n",
+            parts.state
+        ),
+        format!(
+            "GET /?state={} HTTP/1.1\r\nHost: {host}\r\n\r\n",
+            parts.state
+        ),
+        format!(
+            "GET /?state={}&error=server_error HTTP/1.1\r\nHost: {host}\r\n\r\n",
+            parts.state
+        ),
+        format!(
+            "GET /?state={}&code=a&code=b HTTP/1.1\r\nHost: {host}\r\n\r\n",
+            parts.state
+        ),
+        format!(
+            "GET /?state={}&code= HTTP/1.1\r\nHost: {host}\r\n\r\n",
+            parts.state
+        ),
+    ];
+    for request in invalid_requests {
+        let reply = send_callback(parts.port, &request).expect("response");
+        let code = status_code(&reply);
+        assert!((400..500).contains(&code), "status {code} for {request:?}");
+    }
+    let oversized = format!(
+        "GET /?code=x&state={} HTTP/1.1\r\nHost: {host}\r\nX-Junk: {}\r\n\r\n",
+        parts.state,
+        "a".repeat(9000)
+    );
+    let oversized_reply = send_callback(parts.port, &oversized).expect("oversized response");
+    let code = status_code(&oversized_reply);
+    assert!((400..500).contains(&code));
+    assert!(!handle.is_finished(), "invalid callbacks must not end wait");
+
+    let reply = send_callback(
+        parts.port,
+        &callback_request(parts.port, &parts.state, "CODE-OK"),
+    )
+    .expect("genuine callback");
+    assert_eq!(status_code(&reply), 200);
+    let tokens = handle
+        .join()
+        .expect("wait thread")
+        .expect("genuine callback completes");
+    let mut tokens = tokens;
+    assert_eq!(
+        TokenSource::access_token(&mut tokens).expect("access"),
+        OAUTH_ACCESS
+    );
+    assert_eq!(server.requests().len(), 1);
+    assert!(listener_closed(parts.port));
+}
+
+#[test]
+fn wait_denied_on_matching_state_access_denied() {
+    let server = TestServer::start();
+    let (auth, url) = Authorization::start(client_config(&server)).expect("start");
+    let parts = parse_auth_url(&url);
+    let handle = thread::spawn(move || auth.wait(Duration::from_secs(2), || false));
+    let request = format!(
+        "GET /?error=access_denied&state={} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+        parts.state, parts.port
+    );
+    let reply = send_callback(parts.port, &request).expect("reply");
+    assert_eq!(status_code(&reply), 200);
+    assert_eq!(
+        handle.join().expect("wait thread").unwrap_err(),
+        OAuthError::Denied
+    );
+    assert!(server.requests().is_empty(), "denied does not exchange");
+    assert!(listener_closed(parts.port));
+}
+
+#[test]
+fn wait_timeout_is_bounded_and_closes_listener() {
+    let server = TestServer::start();
+    let (auth, url) = Authorization::start(client_config(&server)).expect("start");
+    let parts = parse_auth_url(&url);
+    let started = Instant::now();
+    let result = auth.wait(Duration::from_millis(120), || false);
+    let elapsed = started.elapsed();
+    assert_eq!(result.unwrap_err(), OAuthError::TimedOut);
+    assert!(elapsed >= Duration::from_millis(100), "elapsed {elapsed:?}");
+    assert!(elapsed < Duration::from_secs(2), "bounded wait {elapsed:?}");
+    assert!(listener_closed(parts.port));
+}
+
+#[test]
+fn wait_is_cancellable_and_closes_listener() {
+    let server = TestServer::start();
+    let (auth, url) = Authorization::start(client_config(&server)).expect("start");
+    let parts = parse_auth_url(&url);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let trigger = cancel.clone();
+    let tr = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(60));
+        trigger.store(true, Ordering::Relaxed);
+    });
+    let started = Instant::now();
+    let result = auth.wait(Duration::from_secs(5), || cancel.load(Ordering::Relaxed));
+    let elapsed = started.elapsed();
+    tr.join().expect("trigger");
+    assert_eq!(result.unwrap_err(), OAuthError::Cancelled);
+    assert!(elapsed < Duration::from_secs(1), "cancel delay {elapsed:?}");
+    assert!(listener_closed(parts.port));
+}
+
+#[test]
+fn wait_slow_or_silent_connection_does_not_block_genuine_return() {
+    let server = TestServer::start();
+    server.enqueue([valid_token_response()]);
+    let (auth, url) = Authorization::start(client_config(&server)).expect("start");
+    let parts = parse_auth_url(&url);
+    let silent = TcpStream::connect((Ipv4Addr::LOCALHOST, parts.port)).expect("silent connect");
+    let mut slow = TcpStream::connect((Ipv4Addr::LOCALHOST, parts.port)).expect("slow connect");
+    slow.write_all(b"GET /?state=partial HTTP/1.1\r\n")
+        .expect("partial write");
+    slow.flush().ok();
+    let handle = thread::spawn(move || auth.wait(Duration::from_secs(2), || false));
+    let started = Instant::now();
+    let reply = send_callback(
+        parts.port,
+        &callback_request(parts.port, &parts.state, "CODE-REAL"),
+    )
+    .expect("genuine callback");
+    assert_eq!(status_code(&reply), 200);
+    let tokens = handle.join().expect("wait thread").expect("tokens");
+    assert!(started.elapsed() < Duration::from_secs(1));
+    let mut tokens = tokens;
+    assert_eq!(
+        TokenSource::access_token(&mut tokens).expect("access"),
+        OAUTH_ACCESS
+    );
+    assert!(listener_closed(parts.port));
+    drop(silent);
+    drop(slow);
+}
+
+#[test]
+fn exchange_requires_bearer_token_type_and_refresh_token() {
+    let cases = [
+        token_json(OAUTH_ACCESS, Some(OAUTH_REFRESH), Some(SCOPE), 3600, "MAC"),
+        token_json(OAUTH_ACCESS, None, Some(SCOPE), 3600, "Bearer"),
+        token_json(OAUTH_ACCESS, Some(""), Some(SCOPE), 3600, "Bearer"),
+        token_json(
+            OAUTH_ACCESS,
+            Some(OAUTH_REFRESH),
+            Some(SCOPE),
+            3600,
+            "Bearer",
+        )
+        .replace(r#""expires_in":3600"#, r#""expires_in":"3600""#),
+    ];
+    for body in cases {
+        let server = TestServer::start();
+        let error = complete_exchange(&server, vec![Response::json(200, body)]).unwrap_err();
+        assert_eq!(error, OAuthError::Malformed);
+        let rendered = format!("{error:?} {error}");
+        assert!(!rendered.contains(OAUTH_ACCESS));
+        assert!(!rendered.contains(OAUTH_REFRESH));
+        assert!(!rendered.contains(OAUTH_CLIENT_SECRET));
+        assert_eq!(server.requests().len(), 1);
+    }
+}
+
+#[test]
+fn exchange_scope_mismatch_revokes_obtained_token_best_effort() {
+    let wider = format!("{SCOPE} https://mail.google.com/");
+    let different = "https://www.googleapis.com/auth/gmail.readonly";
+    let cases: Vec<(String, bool)> = vec![
+        (
+            token_json(
+                "ya29.SCOPE-MISMATCH-SECRET",
+                Some("1//SCOPE-REFRESH-SECRET"),
+                Some(&wider),
+                3600,
+                "Bearer",
+            ),
+            false,
+        ),
+        (
+            token_json(
+                "ya29.SCOPE-MISMATCH-SECRET",
+                Some("1//SCOPE-REFRESH-SECRET"),
+                Some(different),
+                3600,
+                "Bearer",
+            ),
+            false,
+        ),
+        (
+            token_json(
+                "ya29.SCOPE-MISMATCH-SECRET",
+                Some("1//SCOPE-REFRESH-SECRET"),
+                None,
+                3600,
+                "Bearer",
+            ),
+            true,
+        ),
+    ];
+    for (body, revoke_fails) in cases {
+        let server = TestServer::start();
+        let revoke_response = if revoke_fails {
+            Response::new(500)
+        } else {
+            Response::new(200)
+        };
+        let error = complete_exchange(&server, vec![Response::json(200, body), revoke_response])
+            .unwrap_err();
+        assert_eq!(error, OAuthError::ScopeMismatch);
+        let rendered = format!("{error:?} {error}");
+        assert!(!rendered.contains("SCOPE-MISMATCH-SECRET"));
+        assert!(!rendered.contains("SCOPE-REFRESH-SECRET"));
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2, "token exchange then best-effort revoke");
+        assert_eq!(requests[0].path, "/token");
+        assert_eq!(requests[1].method, "POST");
+        assert_eq!(requests[1].path, "/revoke");
+        assert_eq!(
+            requests[1].form_value("token").as_deref(),
+            Some("1//SCOPE-REFRESH-SECRET")
+        );
+    }
+}
+
+#[test]
+fn oauth_tokens_refreshes_sixty_seconds_before_expiry_and_on_force() {
+    let server = TestServer::start();
+    server.enqueue([
+        Response::json(
+            200,
+            token_json("access-1", None, Some(SCOPE), 3600, "Bearer"),
+        ),
+        Response::json(
+            200,
+            token_json("access-2", None, Some(SCOPE), 3600, "Bearer"),
+        ),
+        Response::json(
+            200,
+            token_json("access-3", None, Some(SCOPE), 3600, "Bearer"),
+        ),
+    ]);
+    let clock = FakeClock::new();
+    let shared = clock.shared();
+    let mut tokens = OAuthTokens::with_clock(
+        client_config(&server),
+        Secret::new(OAUTH_REFRESH),
+        Box::new(clock),
+    );
+    assert_eq!(TokenSource::access_token(&mut tokens).unwrap(), "access-1");
+    assert_eq!(server.requests().len(), 1);
+    assert_eq!(TokenSource::access_token(&mut tokens).unwrap(), "access-1");
+    assert_eq!(server.requests().len(), 1, "cached in memory");
+    *shared.now_ms.lock().unwrap() = 3_539_999;
+    assert_eq!(TokenSource::access_token(&mut tokens).unwrap(), "access-1");
+    assert_eq!(server.requests().len(), 1);
+    *shared.now_ms.lock().unwrap() = 3_540_000;
+    assert_eq!(TokenSource::access_token(&mut tokens).unwrap(), "access-2");
+    assert_eq!(server.requests().len(), 2, "renewed 60 s before expiry");
+    assert_eq!(TokenSource::refresh(&mut tokens).unwrap(), "access-3");
+    assert_eq!(server.requests().len(), 3, "forced refresh");
+    let request = &server.requests()[0];
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.path, "/token");
+    assert_eq!(
+        request.form_value("grant_type").as_deref(),
+        Some("refresh_token")
+    );
+    assert_eq!(
+        request.form_value("client_id").as_deref(),
+        Some(OAUTH_CLIENT_ID)
+    );
+    assert_eq!(
+        request.form_value("client_secret").as_deref(),
+        Some(OAUTH_CLIENT_SECRET)
+    );
+    assert_eq!(
+        request.form_value("refresh_token").as_deref(),
+        Some(OAUTH_REFRESH)
+    );
+}
+
+#[test]
+fn oauth_tokens_maps_revoked_invalid_client_and_interrupted() {
+    let server = TestServer::start();
+    let mut tokens = OAuthTokens::new(client_config(&server), Secret::new(OAUTH_REFRESH));
+
+    server.enqueue([Response::json(
+        400,
+        r#"{"error":"invalid_grant","error_description":"LEAK-GRANT-TEXT"}"#,
+    )]);
+    let error = tokens.refresh_checked().unwrap_err();
+    assert_eq!(error, OAuthError::Revoked);
+    assert!(!format!("{error:?} {error}").contains("LEAK-GRANT-TEXT"));
+    server.enqueue([Response::json(400, r#"{"error":"invalid_grant"}"#)]);
+    assert_eq!(
+        TokenSource::refresh(&mut tokens).unwrap_err(),
+        ProviderError::Revoked
+    );
+
+    server.enqueue([Response::json(
+        401,
+        r#"{"error":"invalid_client","error_description":"LEAK-CLIENT-TEXT"}"#,
+    )]);
+    let error = tokens.refresh_checked().unwrap_err();
+    assert_eq!(error, OAuthError::InvalidClient);
+    assert!(!format!("{error:?} {error}").contains("LEAK-CLIENT-TEXT"));
+    server.enqueue([Response::json(401, r#"{"error":"invalid_client"}"#)]);
+    assert_eq!(
+        TokenSource::refresh(&mut tokens).unwrap_err(),
+        ProviderError::Revoked,
+        "invalid_client maps to Revoked through TokenSource"
+    );
+
+    for response in [
+        Response::new(500),
+        Response::new(503),
+        Response::new(408),
+        Response::new(429),
+    ] {
+        server.enqueue([response]);
+        assert_eq!(
+            TokenSource::refresh(&mut tokens).unwrap_err(),
+            ProviderError::Interrupted
+        );
+    }
+    server.enqueue([Response::json(400, r#"{"error":"invalid_request"}"#)]);
+    assert_eq!(tokens.refresh_checked().unwrap_err(), OAuthError::Malformed);
+
+    let dead_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    let dead = dead_listener.local_addr().expect("addr");
+    drop(dead_listener);
+    let dead_client = ClientConfig::from_json(installed_json("").as_bytes())
+        .expect("client")
+        .with_test_origin(dead);
+    let mut offline = OAuthTokens::new(dead_client, Secret::new(OAUTH_REFRESH));
+    assert_eq!(
+        TokenSource::refresh(&mut offline).unwrap_err(),
+        ProviderError::Interrupted
+    );
+}
+
+#[test]
+fn oauth_tokens_exposes_rotated_refresh_token_and_uses_it() {
+    let server = TestServer::start();
+    server.enqueue([
+        Response::json(
+            200,
+            token_json(
+                "access-1",
+                Some("rotated-refresh"),
+                Some(SCOPE),
+                3600,
+                "Bearer",
+            ),
+        ),
+        Response::json(200, token_json("access-2", None, None, 3600, "Bearer")),
+    ]);
+    let mut tokens = OAuthTokens::new(client_config(&server), Secret::new("old-refresh"));
+    assert_eq!(tokens.refresh_token().expose_secret(), "old-refresh");
+    assert_eq!(TokenSource::access_token(&mut tokens).unwrap(), "access-1");
+    assert_eq!(tokens.refresh_token().expose_secret(), "rotated-refresh");
+    assert_eq!(TokenSource::refresh(&mut tokens).unwrap(), "access-2");
+    let requests = server.requests();
+    assert_eq!(
+        requests[0].form_value("refresh_token").as_deref(),
+        Some("old-refresh")
+    );
+    assert_eq!(
+        requests[1].form_value("refresh_token").as_deref(),
+        Some("rotated-refresh")
+    );
+    assert_eq!(
+        tokens.refresh_token().expose_secret(),
+        "rotated-refresh",
+        "absent rotated token keeps the previous one"
+    );
+}
+
+#[test]
+fn oauth_tokens_rechecks_renewed_scope_and_revokes_mismatch() {
+    let wider = format!("{SCOPE} https://mail.google.com/");
+    let server = TestServer::start();
+    server.enqueue([
+        Response::json(
+            200,
+            token_json(
+                "renewed-access-secret",
+                Some("renewed-refresh-secret"),
+                Some(&wider),
+                3600,
+                "Bearer",
+            ),
+        ),
+        Response::new(200),
+    ]);
+    let mut tokens = OAuthTokens::new(client_config(&server), Secret::new("old-refresh"));
+    let error = tokens.refresh_checked().unwrap_err();
+    assert_eq!(error, OAuthError::ScopeMismatch);
+    let rendered = format!("{error:?} {error}");
+    assert!(!rendered.contains("renewed-access-secret"));
+    assert!(!rendered.contains("renewed-refresh-secret"));
+    assert_eq!(tokens.refresh_token().expose_secret(), "old-refresh");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].path, "/token");
+    assert_eq!(requests[1].path, "/revoke");
+    assert_eq!(
+        requests[1].form_value("token").as_deref(),
+        Some("renewed-refresh-secret")
+    );
+}
+
+#[test]
+fn revoke_is_best_effort_and_invalid_token_counts_as_done() {
+    let server = TestServer::start();
+    server.enqueue([
+        Response::new(200),
+        Response::json(400, r#"{"error":"invalid_token"}"#),
+        Response::json(400, r#"{"error":"invalid_grant"}"#),
+        Response::new(500),
+    ]);
+    let client = client_config(&server);
+    let token = Secret::new("revoke-refresh-secret");
+    client.revoke(&token).expect("200 revoke");
+    let request = &server.requests()[0];
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.path, "/revoke");
+    assert_eq!(
+        request.header("content-type"),
+        Some("application/x-www-form-urlencoded")
+    );
+    assert_eq!(
+        request.form_value("token").as_deref(),
+        Some("revoke-refresh-secret")
+    );
+    client.revoke(&token).expect("invalid_token counts as done");
+    crate::oauth::revoke(&client, &token).expect("invalid_grant counts as done");
+    assert_eq!(client.revoke(&token).unwrap_err(), OAuthError::Interrupted);
+
+    let dead_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    let dead = dead_listener.local_addr().expect("addr");
+    drop(dead_listener);
+    let dead_client = ClientConfig::from_json(installed_json("").as_bytes())
+        .expect("client")
+        .with_test_origin(dead);
+    assert_eq!(
+        dead_client.revoke(&token).unwrap_err(),
+        OAuthError::Interrupted
+    );
+}
+
+#[test]
+fn oauth_rejects_redirects_without_following() {
+    let other = TestServer::start();
+    let server = TestServer::start();
+    let location = format!("http://{}/stolen", other.addr);
+    server.enqueue([Response::new(302).header("Location", &location)]);
+    let mut tokens = OAuthTokens::new(client_config(&server), Secret::new(OAUTH_REFRESH));
+    assert_eq!(
+        TokenSource::refresh(&mut tokens).unwrap_err(),
+        ProviderError::Malformed
+    );
+    assert_eq!(server.requests().len(), 1);
+    assert!(other.requests().is_empty());
+}
+
+/// Windows hands the listener's non-blocking mode down to accepted sockets.
+#[test]
+fn callback_waits_for_data_on_a_non_blocking_socket() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let mut browser = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+    let (accepted, _) = listener.accept().expect("accept");
+    accepted.set_nonblocking(true).expect("mode");
+    let state = Secret::new("state");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        crate::oauth::handle_callback_connection(accepted, &format!("127.0.0.1:{port}"), &state, tx)
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    let _ = browser.write_all(callback_request(port, "state", "code").as_bytes());
+    worker.join().expect("worker");
+    assert!(rx.try_recv().is_ok(), "the genuine return was dropped");
 }

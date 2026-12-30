@@ -6,6 +6,9 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+pub mod oauth;
+pub use oauth::{Authorization, ClientConfig, OAuthError, OAuthTokens, Secret};
+
 /// Fixed production origin. Only the test constructor can use loopback HTTP.
 pub const GMAIL_ORIGIN: &str = "https://gmail.googleapis.com";
 
@@ -127,26 +130,10 @@ impl GmailProvider {
         clock: Box<dyn Clock>,
         origin: Origin,
     ) -> GmailProvider {
-        #[allow(deprecated)]
-        let crypto = rustls::crypto::ring::default_provider();
-        let tls = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::Rustls)
-            .unversioned_rustls_crypto_provider(Arc::new(crypto))
-            .build();
-        let config = ureq::Agent::config_builder()
-            .proxy(None)
-            .https_only(origin.https_only())
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .max_redirects_will_error(true)
-            .timeout_connect(Some(CONNECT_TIMEOUT))
-            .timeout_global(Some(TOTAL_TIMEOUT))
-            .tls_config(tls)
-            .build();
         GmailProvider {
             tokens: Box::new(tokens),
             clock,
-            agent: ureq::Agent::new_with_config(config),
+            agent: build_agent(origin.https_only()),
             origin,
             next_at: 0,
         }
@@ -220,6 +207,26 @@ impl GmailProvider {
             body,
         })
     }
+}
+
+pub(crate) fn build_agent(https_only: bool) -> ureq::Agent {
+    #[allow(deprecated)]
+    let crypto = rustls::crypto::ring::default_provider();
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(Arc::new(crypto))
+        .build();
+    let config = ureq::Agent::config_builder()
+        .proxy(None)
+        .https_only(https_only)
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_redirects_will_error(true)
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .timeout_global(Some(TOTAL_TIMEOUT))
+        .tls_config(tls)
+        .build();
+    ureq::Agent::new_with_config(config)
 }
 
 struct HttpResponse {
@@ -306,19 +313,29 @@ fn classify(endpoint: Endpoint<'_>, response: HttpResponse) -> Result<HttpRespon
         400 if has_cursor => Err(ProviderError::CursorExpired),
         404 if matches!(endpoint, Endpoint::Message { .. }) => Err(ProviderError::NotFound),
         404 if has_cursor => Err(ProviderError::CursorExpired),
-        500..=599 => Err(ProviderError::Interrupted),
+        408 | 500..=599 => Err(ProviderError::Interrupted),
         _ => Err(ProviderError::Malformed),
     }
 }
 
 fn map_transport_error(error: ureq::Error) -> ProviderError {
-    match error {
-        ureq::Error::Timeout(_)
-        | ureq::Error::Io(_)
-        | ureq::Error::HostNotFound
-        | ureq::Error::ConnectionFailed => ProviderError::Interrupted,
-        _ => ProviderError::Malformed,
+    if transport_is_malformed(&error) {
+        ProviderError::Malformed
+    } else {
+        ProviderError::Interrupted
     }
+}
+
+pub(crate) fn transport_is_malformed(error: &ureq::Error) -> bool {
+    matches!(
+        error,
+        ureq::Error::Protocol(_)
+            | ureq::Error::Http(_)
+            | ureq::Error::BadUri(_)
+            | ureq::Error::TooManyRedirects
+            | ureq::Error::RedirectFailed
+            | ureq::Error::BodyExceedsLimit(_)
+    )
 }
 
 fn classify_403(body: Option<&[u8]>, retry_after: Option<&str>) -> ProviderError {
