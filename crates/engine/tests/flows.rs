@@ -376,3 +376,44 @@ fn store_files_are_readable_only_by_their_owner() {
         assert_eq!(mode & 0o777, 0o600, "{suffix}");
     }
 }
+
+#[test]
+fn ensure_started_finishes_an_interrupted_setup() {
+    let ensure = |engine: &Engine| engine.ensure_started("A", "Personal", "synthetic", "s", CUTOFF);
+    for done in 0..=3 {
+        let db = TempDb::new();
+        let engine = db.engine();
+        if done > 0 {
+            engine
+                .add_account("A", "Personal", "synthetic", None)
+                .expect("add");
+        }
+        if done > 1 {
+            engine.authorize("A", None).expect("authorize");
+        }
+        if done > 2 {
+            engine.start_inventory("A", "s", CUTOFF).expect("start");
+        }
+        ensure(&engine).expect("ensure");
+        ensure(&engine).expect("repeat");
+        let report = engine
+            .step("A", &mut SyntheticProvider::csv("A"), T0)
+            .expect("step");
+        assert_eq!(report.processed, 6, "interrupted after {done} steps");
+    }
+}
+
+#[test]
+fn ensure_started_respects_a_disconnected_account() {
+    let db = TempDb::new();
+    let engine = db.engine();
+    let generation = setup_account(&engine, "A");
+    let before = engine.disconnect("A", generation).expect("disconnect");
+    engine
+        .ensure_started("A", "Personal", "synthetic", "s", CUTOFF)
+        .expect("ensure");
+    assert_eq!(
+        engine.accounts(&engine.owner_access()).expect("accounts"),
+        vec![before]
+    );
+}

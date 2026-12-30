@@ -298,6 +298,33 @@ impl Engine {
         })
     }
 
+    /// Adds, connects and starts an account, finishing whatever an interrupted
+    /// earlier call left undone. An account that already started is not touched.
+    pub fn ensure_started(
+        &self,
+        id: &str,
+        display_name: &str,
+        provider: &str,
+        request_id: &str,
+        cutoff: i64,
+    ) -> Result<(), EngineError> {
+        match self.add_account(id, display_name, provider, None) {
+            Ok(_) | Err(EngineError::Conflict) => {}
+            Err(error) => return Err(error),
+        }
+        let (account, run) = self.read(|tx| Ok((load_account(tx, id)?, latest_run(tx, id)?)))?;
+        if run.is_some() {
+            return Ok(());
+        }
+        // Generation zero: consent was never recorded. Later states are kept.
+        if account.generation == 0 {
+            self.authorize(id, None)?;
+        } else if account.state != "connected" {
+            return Ok(());
+        }
+        self.start_inventory(id, request_id, cutoff).map(drop)
+    }
+
     /// Fresh consent: new access generation, account connected, old runs cancelled.
     pub fn authorize(
         &self,

@@ -2,9 +2,7 @@
 //! It opens no ports. This build only knows fictitious accounts.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use mailherd_engine::{
-    AccountInfo, Engine, EngineError, Report, RunStart, SAMPLE_CUTOFF, SyntheticProvider,
-};
+use mailherd_engine::{AccountInfo, Engine, EngineError, Report, SAMPLE_CUTOFF, SyntheticProvider};
 use serde::Serialize;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -63,20 +61,16 @@ fn overview(app: State<'_, Desktop>) -> Result<Vec<Item>, &'static str> {
 
 #[tauri::command(async)]
 fn setup_sample(app: State<'_, Desktop>) -> Result<(), &'static str> {
-    for (id, name) in SAMPLES {
-        match add_sample(&app.engine, id, name) {
-            Ok(_) | Err(EngineError::Conflict) => {}
-            Err(error) => return Err(code(error)),
-        }
-    }
+    let result = ensure_samples(&app.engine).map_err(code);
+    // Also after a failure: some accounts may have started.
     let _ = app.wake.send(());
-    Ok(())
+    result
 }
 
-fn add_sample(engine: &Engine, id: &str, name: &str) -> Result<RunStart, EngineError> {
-    engine.add_account(id, name, "synthetic", None)?;
-    engine.authorize(id, None)?;
-    engine.start_inventory(id, "sample", SAMPLE_CUTOFF)
+fn ensure_samples(engine: &Engine) -> Result<(), EngineError> {
+    SAMPLES.iter().try_for_each(|(id, name)| {
+        engine.ensure_started(id, name, "synthetic", "sample", SAMPLE_CUTOFF)
+    })
 }
 
 #[tauri::command(async)]
@@ -200,6 +194,10 @@ fn main() {
         .setup(|app| {
             let engine = Engine::open(app.path().app_local_data_dir()?.join("mailherd.sqlite"))?;
             engine.recover()?;
+            if !engine.accounts(&engine.owner_access())?.is_empty() {
+                // Completes a setup that a closed process left halfway.
+                ensure_samples(&engine)?;
+            }
             let worker = engine.handle()?;
             let (wake, wakes) = channel();
             app.manage(Desktop { engine, wake });
