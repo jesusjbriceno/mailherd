@@ -27,6 +27,7 @@ Adoptamos Rust con Tauri 2 y SQLite local. Empezamos por Windows x64 y mantenemo
 - La interfaz solo invoca operaciones acotadas. No recibe credenciales, cursores ni acceso a la red o a los archivos.
 - La aplicación permanece en la bandeja del sistema con la sesión del usuario. No se instala como servicio de Windows ni necesita permisos de administrador.
 - No hay servidor. Una versión alojada queda aplazada y necesitará inicio de sesión desde su primera entrega.
+- El inventario se cifra en reposo con SQLCipher (licencia de estilo BSD) y OpenSSL (Apache-2.0), ambos compilados con el motor. El motor enlaza `bcrypt` en Windows. Las pruebas de compilación cruzada se hicieron en Linux; la versión cifrada todavía no se ha ejecutado en Windows.
 
 ## Consecuencias
 

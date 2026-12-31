@@ -48,7 +48,7 @@ const reasons = {
 const stillLive = 'Google no ha confirmado la retirada del permiso. Quítalo en los permisos de tu cuenta de Google.'
 /** Question asked before each command that cannot be undone. */
 const questions = {
-  disconnect: ['¿Desconectar esta cuenta?', 'MailHerd dejará de leerla, borrará su acceso y pedirá a Google que lo retire. El último inventario se conserva.', 'Desconectar'],
+  disconnect: ['¿Desconectar esta cuenta?', 'MailHerd dejará de leerla, borrará su acceso y pedirá a Google que lo retire. Se conserva el último inventario completo, si lo hay.', 'Desconectar'],
   delete_data: ['¿Borrar esta cuenta de MailHerd?', 'Se borrarán su acceso y sus inventarios de este equipo. Tu correo no cambia.', 'Borrar'],
   remove_samples: ['¿Quitar las cuentas de ejemplo?', 'Se borrarán sus inventarios inventados. Tus cuentas de Gmail no cambian.', 'Quitar']
 }

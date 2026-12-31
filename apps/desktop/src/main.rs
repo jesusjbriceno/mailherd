@@ -3,9 +3,9 @@
 //! authorises an account in the browser.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use mailherd_engine::Engine;
 use mailherd_service::{
     BrowserOpener, DisconnectResult, OverviewItem, Service, ServiceError, SystemBrowser,
+    open_service, reset_data,
 };
 use serde::Serialize;
 use std::fs::File;
@@ -13,7 +13,7 @@ use std::io::Read;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 /// Google's file is well under 1 KiB.
 const MAX_CLIENT_FILE: u64 = 64 * 1024;
@@ -188,10 +188,86 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+fn finish_service(app: &AppHandle, service: Service) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if service.startup().is_err() {
+            fatal(&handle);
+            return;
+        }
+        let _ = handle.manage(service);
+        if tray(&handle).is_err() {
+            fatal(&handle);
+            return;
+        }
+        show(&handle);
+    });
+}
+
+fn fatal(app: &AppHandle) {
+    let handle = app.clone();
+    app.dialog()
+        .message("MailHerd no ha podido terminar de abrirse. Ciérralo y vuelve a intentarlo.")
+        .title("MailHerd")
+        .buttons(MessageDialogButtons::OkCustom("Cerrar".into()))
+        .show(move |_| {
+            handle.exit(1);
+        });
+}
+
+fn report_open_error(app: &AppHandle, error: ServiceError) {
+    if error.offers_database_reset() {
+        let message = "La clave guardada en este equipo no abre los inventarios. No se ha modificado nada. ¿Quieres empezar de nuevo?\n\nSe borrarán los inventarios y los accesos guardados. Tu correo no cambia y podrás volver a leerlo. Después, revisa también los permisos de MailHerd en tu cuenta de Google.";
+        let app_handle = app.clone();
+        app.dialog()
+            .message(message)
+            .title("MailHerd")
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                "Empezar de nuevo".into(),
+                "Cerrar".into(),
+            ))
+            .show(move |again| {
+                if !again {
+                    app_handle.exit(0);
+                    return;
+                }
+                let data = match app_handle.path().app_local_data_dir() {
+                    Ok(data) => data,
+                    Err(_) => {
+                        fatal(&app_handle);
+                        return;
+                    }
+                };
+                match reset_data(&data).and_then(|()| open_service(&data)) {
+                    Ok(service) => finish_service(&app_handle, service),
+                    Err(_) => fatal(&app_handle),
+                }
+            });
+    } else {
+        let message = if error == ServiceError::DatabaseKeyTemporary {
+            "No se ha podido leer la clave del inventario ahora mismo. No se ha borrado nada. Cierra MailHerd y vuelve a abrirlo para intentarlo de nuevo."
+        } else {
+            "No se ha podido abrir el inventario. No se ha borrado nada. Cierra MailHerd y vuelve a abrirlo."
+        };
+        let handle = app.clone();
+        app.dialog()
+            .message(message)
+            .title("MailHerd")
+            .buttons(MessageDialogButtons::OkCustom("Cerrar".into()))
+            .show(move |_| {
+                handle.exit(1);
+            });
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         // First, so that a second launch ends before touching the store.
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if app.try_state::<Service>().is_some() {
+                show(app);
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             overview,
@@ -209,14 +285,10 @@ fn main() {
         ])
         .setup(|app| {
             let data = app.path().app_local_data_dir()?;
-            let service = Service::production(
-                Engine::open(data.join("mailherd.sqlite"))?,
-                data.join("credentials"),
-            );
-            service.startup()?;
-            app.manage(service);
-            tray(app.handle())?;
-            show(app.handle());
+            match open_service(&data) {
+                Ok(service) => finish_service(app.handle(), service),
+                Err(error) => report_open_error(app.handle(), error),
+            }
             Ok(())
         })
         .build(tauri::generate_context!())

@@ -16,6 +16,28 @@ fn input_blob(bytes: &[u8], error: VaultError) -> Result<CRYPT_INTEGER_BLOB, Vau
     })
 }
 
+/// Windows could not try: no memory or resources, or its protection service
+/// did not answer. The data may be fine, so nobody should offer to delete it.
+fn is_temporary(error: &std::io::Error) -> bool {
+    use windows_sys::Win32::Foundation::{
+        ERROR_NO_SYSTEM_RESOURCES, ERROR_NOT_ENOUGH_MEMORY, ERROR_OUTOFMEMORY,
+    };
+    const RPC_S_SERVER_UNAVAILABLE: u32 = 1722;
+    const RPC_S_SERVER_TOO_BUSY: u32 = 1723;
+    const RPC_S_CALL_FAILED: u32 = 1726;
+    let temporary = [
+        ERROR_NOT_ENOUGH_MEMORY,
+        ERROR_OUTOFMEMORY,
+        ERROR_NO_SYSTEM_RESOURCES,
+        RPC_S_SERVER_UNAVAILABLE,
+        RPC_S_SERVER_TOO_BUSY,
+        RPC_S_CALL_FAILED,
+    ];
+    error
+        .raw_os_error()
+        .is_some_and(|code| temporary.contains(&code.cast_unsigned()))
+}
+
 fn take_and_zero(blob: &mut CRYPT_INTEGER_BLOB) -> Vec<u8> {
     let data = if blob.pbData.is_null() || blob.cbData == 0 {
         Vec::new()
@@ -89,7 +111,12 @@ impl Protector for WindowsProtector {
             )
         };
         if ok == 0 {
-            return Err(VaultError::Unreadable);
+            let error = std::io::Error::last_os_error();
+            return Err(if is_temporary(&error) {
+                VaultError::Io(error)
+            } else {
+                VaultError::Unreadable
+            });
         }
         Ok(take_and_zero(&mut output))
     }

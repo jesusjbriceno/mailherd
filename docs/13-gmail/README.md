@@ -37,7 +37,15 @@ Un proyecto creado en modo personal no puede convertirse en uno externo.
 
 ## Retirar el acceso
 
-Desconecta la cuenta en MailHerd. MailHerd pide a Google que retire el permiso, pero puede tardar en aplicarse. Compruébalo en [tu cuenta de Google](https://myaccount.google.com/connections) y elimínalo si sigue ahí. Los informes ya guardados quedan en tu equipo, en la carpeta de tu usuario. MailHerd solo los muestra en tu sesión, pero no están cifrados. Podría leerlos otro programa de tu misma sesión o alguien que use el equipo desbloqueado. Bórralos desde MailHerd si no los necesitas, sobre todo en un equipo compartido.
+Desconecta la cuenta en MailHerd. MailHerd pide a Google que retire el permiso, pero puede tardar en aplicarse. Compruébalo en [tu cuenta de Google](https://myaccount.google.com/connections) y elimínalo si sigue ahí.
+
+Los inventarios guardados quedan en la carpeta de tu usuario, cifrados con una clave que protege Windows. No tienes que recordar ninguna contraseña.
+
+- **Protege** si alguien copia la carpeta, accede a una copia de seguridad o usa el equipo con otro usuario.
+- **No protege** frente a un programa que ya se ejecute con tu usuario ni frente a quien use tu sesión abierta.
+- **Si la clave se pierde**, por ejemplo al copiar la carpeta a otro equipo, MailHerd te pregunta antes de empezar de nuevo. Los inventarios se pueden volver a leer desde Gmail.
+
+Borra desde MailHerd los que no necesites, sobre todo en un equipo compartido. En otros sistemas aún no se cifran, por lo que no se pueden conectar cuentas de Gmail.
 
 ## Qué falta comprobar
 

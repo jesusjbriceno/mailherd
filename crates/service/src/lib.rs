@@ -13,9 +13,13 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub use mailherd_engine::{AccountInfo, Report, SAMPLE_CUTOFF};
-pub use mailherd_vault::{Credential, Protector, Secret, Vault, VaultError};
+pub use mailherd_vault::{
+    Credential, DATABASE_KEY_FILE, DatabaseKey, Protector, Secret, Vault, VaultError,
+};
 
+mod database;
 pub mod google;
+pub use database::{open_service, open_service_with, reset_data, reset_data_with_vault};
 pub use google::{GoogleConnector, SystemBrowser};
 
 pub const SAMPLE_PROVIDER: &str = "synthetic";
@@ -84,6 +88,14 @@ pub enum ServiceError {
     GrantKept(Box<ServiceError>),
     #[error("worker unavailable")]
     Worker,
+    #[error("database key is missing")]
+    DatabaseKeyMissing,
+    #[error("database key is unreadable")]
+    DatabaseKeyUnreadable,
+    #[error("database key does not open the database")]
+    DatabaseKeyWrong,
+    #[error("database key could not be read")]
+    DatabaseKeyTemporary,
 }
 
 impl ServiceError {
@@ -125,7 +137,21 @@ impl ServiceError {
             },
             ServiceError::GrantKept(_) => "grant-kept",
             ServiceError::Worker => "worker",
+            ServiceError::DatabaseKeyMissing => "database-key-missing",
+            ServiceError::DatabaseKeyUnreadable => "database-key-unreadable",
+            ServiceError::DatabaseKeyWrong => "database-key-wrong",
+            ServiceError::DatabaseKeyTemporary => "database-key-temporary",
         }
+    }
+
+    /// Only a missing, unreadable or wrong key makes starting again the way out.
+    pub fn offers_database_reset(&self) -> bool {
+        matches!(
+            self,
+            ServiceError::DatabaseKeyMissing
+                | ServiceError::DatabaseKeyUnreadable
+                | ServiceError::DatabaseKeyWrong
+        )
     }
 }
 
@@ -1088,11 +1114,12 @@ fn round(
     next
 }
 
-fn map_engine(error: EngineError) -> ServiceError {
+pub(crate) fn map_engine(error: EngineError) -> ServiceError {
     match error {
         EngineError::Denied => ServiceError::Denied,
         EngineError::Stale | EngineError::Conflict | EngineError::Cycle => ServiceError::Changed,
         EngineError::Invalid(_) => ServiceError::Invalid,
+        EngineError::WrongKey => ServiceError::DatabaseKeyWrong,
         EngineError::Storage(_)
         | EngineError::Io(_)
         | EngineError::StoreLocked
@@ -1104,7 +1131,7 @@ fn map_vault(error: VaultError) -> ServiceError {
     match error {
         VaultError::Unsupported => ServiceError::Unsupported,
         VaultError::Unreadable => ServiceError::CredentialUnreadable,
-        VaultError::Protect | VaultError::Io(_) => ServiceError::Storage,
+        VaultError::Protect | VaultError::Io(_) | VaultError::Random => ServiceError::Storage,
     }
 }
 

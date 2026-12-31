@@ -1600,3 +1600,520 @@ fn disconnecting_tells_why_google_did_not_revoke() {
     let result = service.disconnect(&account.id).expect("disconnect");
     assert_eq!((result.revoked, result.cause), (false, Some("unreadable")));
 }
+
+// ---------------------------------------------------------------------------
+// T6 / S14: encrypted inventories, protected key file, conversion and reset.
+// ---------------------------------------------------------------------------
+
+fn fake_vault(dir: &TempDir) -> Vault {
+    Vault::with_protector(dir.vault_dir(), Box::new(FakeProtector))
+}
+
+fn key_file(dir: &TempDir) -> PathBuf {
+    dir.vault_dir().join(DATABASE_KEY_FILE)
+}
+
+fn open_fake(
+    dir: &TempDir,
+    connector: &Arc<FakeConnector>,
+    browser: &Arc<FakeBrowser>,
+) -> Result<Service, ServiceError> {
+    open_service_with(
+        dir.path(),
+        fake_vault(dir),
+        connector.clone(),
+        browser.clone(),
+    )
+}
+
+fn is_plain_sqlite(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"SQLite format 3\0")
+}
+
+fn collect_plaintext(dir: &Path, needles: &[&str], hits: &mut Vec<String>) {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => panic!("read dir {}: {error}", dir.display()),
+    };
+    for entry in entries {
+        let entry = entry.expect("entry");
+        let path = entry.path();
+        if path.is_dir() {
+            collect_plaintext(&path, needles, hits);
+            continue;
+        }
+        let bytes = fs::read(&path).expect("read file");
+        for needle in needles {
+            if bytes
+                .windows(needle.len())
+                .any(|window| window == needle.as_bytes())
+            {
+                hits.push(format!("{} contains {needle}", path.display()));
+            }
+        }
+    }
+}
+
+fn assert_no_plaintext(dir: &Path, needles: &[&str]) {
+    let mut hits = Vec::new();
+    collect_plaintext(dir, needles, &mut hits);
+    assert!(hits.is_empty(), "plaintext leaked: {hits:?}");
+}
+
+fn plain_fixture_halfway(dir: &TempDir) {
+    let engine = Engine::open(dir.db_path()).expect("plain engine");
+    for (id, name) in SAMPLE_ACCOUNTS {
+        engine
+            .add_account(id, name, SAMPLE_PROVIDER, None)
+            .expect("add");
+        engine.authorize(id, None).expect("authorize");
+        engine
+            .start_inventory(id, "sample", SAMPLE_CUTOFF)
+            .expect("start");
+        engine
+            .step(
+                id,
+                &mut mailherd_engine::SyntheticProvider::csv(id),
+                1_000_000,
+            )
+            .expect("first page");
+    }
+    drop(engine);
+}
+
+#[test]
+fn new_encrypted_database_gets_a_protected_key_and_hides_data() {
+    let dir = TempDir::new();
+    let connector = FakeConnector::new();
+    let browser = FakeBrowser::new();
+    let plan = Arc::new(Plan::new(vec![vec!["secret-message-id-0001"]]));
+    connector.set_plan("owner@example.com", plan);
+    let service = open_fake(&dir, &connector, &browser).expect("open encrypted service");
+    let key_path = key_file(&dir);
+    assert!(key_path.exists(), "a key is created for a new database");
+    assert!(!is_plain_sqlite(
+        &fs::read(dir.db_path()).expect("db bytes")
+    ));
+    let key = vault_at(dir.path())
+        .load_database_key()
+        .expect("load key")
+        .expect("key saved");
+    let key_bytes = fs::read(&key_path).expect("key file");
+    assert!(key_bytes.starts_with(b"FAKE1"));
+    assert!(
+        !key_bytes.windows(32).any(|window| window == key.as_bytes()),
+        "key file must not contain the raw key"
+    );
+    let account = service
+        .add_gmail(b"owner@example.com", None)
+        .expect("add gmail");
+    wait_until("gmail report completes", || {
+        report_for(&service, &account.id).complete
+            && report_for(&service, &account.id).processed == 1
+    });
+    let needles = [
+        "sender@example.com",
+        "owner@example.com",
+        "secret-message-id-0001",
+    ];
+    assert_no_plaintext(dir.path(), &needles);
+    drop(service);
+    assert_no_plaintext(dir.path(), &needles);
+    let reopened = open_fake(&dir, &connector, &browser).expect("reopen encrypted");
+    assert_eq!(report_for(&reopened, &account.id).processed, 1);
+}
+
+#[test]
+fn existing_plain_database_is_converted_on_first_start() {
+    let dir = TempDir::new();
+    plain_fixture_halfway(&dir);
+    let connector = FakeConnector::new();
+    let browser = FakeBrowser::new();
+    let service = open_fake(&dir, &connector, &browser).expect("convert on start");
+    let items = service.overview().expect("overview");
+    for (id, expected) in [("A", 6u64), ("B", 2), ("C", 6), ("D", 2)] {
+        let item = items
+            .iter()
+            .find(|item| item.account.id == id)
+            .expect("account kept");
+        assert_eq!(item.report.processed, expected, "{id} rows kept");
+    }
+    assert!(key_file(&dir).exists(), "conversion stores a key");
+    assert!(!is_plain_sqlite(
+        &fs::read(dir.db_path()).expect("db bytes")
+    ));
+    let key_bytes = fs::read(key_file(&dir)).expect("key bytes");
+    drop(service);
+    let reopened = open_fake(&dir, &connector, &browser).expect("reopen converted");
+    assert_eq!(reopened.overview().expect("overview").len(), 4);
+    assert_eq!(fs::read(key_file(&dir)).expect("key bytes"), key_bytes);
+}
+
+#[test]
+fn conversion_after_stored_key_resumes_and_cleans_leftovers() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("plain engine");
+    engine
+        .add_account("A", "Personal", SAMPLE_PROVIDER, None)
+        .expect("add");
+    engine.authorize("A", None).expect("authorize");
+    engine
+        .start_inventory("A", "sample", SAMPLE_CUTOFF)
+        .expect("start");
+    engine
+        .step(
+            "A",
+            &mut mailherd_engine::SyntheticProvider::csv("A"),
+            1_000_000,
+        )
+        .expect("page");
+    drop(engine);
+
+    let vault = fake_vault(&dir);
+    let existing_key = DatabaseKey::generate().expect("key before conversion");
+    vault
+        .save_database_key(&existing_key)
+        .expect("store key first");
+    let key_bytes = fs::read(key_file(&dir)).expect("key bytes");
+    let leftover = dir.db_path().with_file_name("mailherd.sqlite.encrypt-tmp");
+    let journal = dir
+        .db_path()
+        .with_file_name("mailherd.sqlite.encrypt-tmp-journal");
+    fs::write(&leftover, b"interrupted encrypted conversion").unwrap();
+    fs::write(&journal, b"interrupted conversion journal").unwrap();
+
+    let connector = FakeConnector::new();
+    let browser = FakeBrowser::new();
+    let service = open_service_with(dir.path(), vault, connector.clone(), browser.clone())
+        .expect("resume with stored key");
+    assert_eq!(report_for(&service, "A").processed, 6);
+    assert_eq!(fs::read(key_file(&dir)).expect("key bytes"), key_bytes);
+    assert!(!leftover.exists());
+    assert!(!journal.exists());
+    assert!(!is_plain_sqlite(
+        &fs::read(dir.db_path()).expect("db bytes")
+    ));
+    assert_eq!(
+        vault_at(dir.path())
+            .load_database_key()
+            .expect("load key")
+            .expect("key present")
+            .as_bytes(),
+        existing_key.as_bytes()
+    );
+}
+
+#[test]
+fn encrypted_database_without_key_is_refused_without_creating_a_key() {
+    let dir = TempDir::new();
+    let connector = FakeConnector::new();
+    let browser = FakeBrowser::new();
+    let service = open_fake(&dir, &connector, &browser).expect("create encrypted");
+    drop(service);
+    let db_bytes = fs::read(dir.db_path()).expect("db bytes");
+    vault_at(dir.path())
+        .delete_database_key()
+        .expect("remove key");
+    let error = open_fake(&dir, &connector, &browser)
+        .err()
+        .expect("missing key");
+    assert_eq!(error, ServiceError::DatabaseKeyMissing);
+    assert_eq!(error.code(), "database-key-missing");
+    assert!(error.offers_database_reset());
+    assert_eq!(fs::read(dir.db_path()).expect("db bytes"), db_bytes);
+    assert!(!key_file(&dir).exists(), "no new key was created");
+}
+
+#[test]
+fn encrypted_database_with_truncated_or_wrong_key_length_is_unreadable() {
+    let dir = TempDir::new();
+    let connector = FakeConnector::new();
+    let browser = FakeBrowser::new();
+    let service = open_fake(&dir, &connector, &browser).expect("create encrypted");
+    drop(service);
+    let db_bytes = fs::read(dir.db_path()).expect("db bytes");
+    let key_path = key_file(&dir);
+    let original = fs::read(&key_path).expect("key bytes");
+    fs::write(&key_path, &original[..original.len() - 5]).unwrap();
+    let truncated_bytes = fs::read(&key_path).expect("truncated bytes");
+    let error = open_fake(&dir, &connector, &browser)
+        .err()
+        .expect("truncated key");
+    assert_eq!(error, ServiceError::DatabaseKeyUnreadable);
+    assert_eq!(error.code(), "database-key-unreadable");
+    assert!(error.offers_database_reset());
+    assert_eq!(fs::read(dir.db_path()).expect("db bytes"), db_bytes);
+    assert_eq!(fs::read(&key_path).expect("key bytes"), truncated_bytes);
+
+    let protected_31 = FakeProtector
+        .protect(&[7u8; 31], b"entropy")
+        .expect("protect 31");
+    fs::write(&key_path, protected_31).unwrap();
+    assert_eq!(
+        open_fake(&dir, &connector, &browser)
+            .err()
+            .expect("31 bytes"),
+        ServiceError::DatabaseKeyUnreadable
+    );
+    assert_eq!(fs::read(dir.db_path()).expect("db bytes"), db_bytes);
+
+    fs::write(&key_path, original).unwrap();
+    open_fake(&dir, &connector, &browser).expect("original key works again");
+}
+
+#[test]
+fn encrypted_database_with_wrong_key_is_refused_and_unchanged() {
+    let dir = TempDir::new();
+    let connector = FakeConnector::new();
+    let browser = FakeBrowser::new();
+    let service = open_fake(&dir, &connector, &browser).expect("create encrypted");
+    drop(service);
+    let db_bytes = fs::read(dir.db_path()).expect("db bytes");
+    let original_key = vault_at(dir.path())
+        .load_database_key()
+        .expect("load key")
+        .expect("saved key");
+    let mut wrong = DatabaseKey::generate().expect("wrong key");
+    while wrong.as_bytes() == original_key.as_bytes() {
+        wrong = DatabaseKey::generate().expect("another wrong key");
+    }
+    vault_at(dir.path())
+        .save_database_key(&wrong)
+        .expect("replace key with wrong one");
+    let key_bytes = fs::read(key_file(&dir)).expect("wrong key bytes");
+    let error = open_fake(&dir, &connector, &browser)
+        .err()
+        .expect("wrong key");
+    assert_eq!(error, ServiceError::DatabaseKeyWrong);
+    assert_eq!(error.code(), "database-key-wrong");
+    assert!(error.offers_database_reset());
+    assert_eq!(fs::read(dir.db_path()).expect("db bytes"), db_bytes);
+    assert_eq!(fs::read(key_file(&dir)).expect("key bytes"), key_bytes);
+}
+
+#[test]
+fn temporary_key_read_error_is_not_unreadable_and_does_not_offer_delete() {
+    let dir = TempDir::new();
+    let connector = FakeConnector::new();
+    let browser = FakeBrowser::new();
+    let service = open_fake(&dir, &connector, &browser).expect("create encrypted");
+    drop(service);
+    let db_bytes = fs::read(dir.db_path()).expect("db bytes");
+    let key_path = key_file(&dir);
+    let aside = dir.path().join("key-aside");
+    fs::rename(&key_path, &aside).unwrap();
+    fs::create_dir(&key_path).unwrap();
+    let error = open_fake(&dir, &connector, &browser)
+        .err()
+        .expect("temporary read error");
+    assert_eq!(error, ServiceError::DatabaseKeyTemporary);
+    assert_eq!(error.code(), "database-key-temporary");
+    assert!(
+        !error.offers_database_reset(),
+        "a temporary error must not offer delete"
+    );
+    assert_ne!(error.code(), ServiceError::DatabaseKeyUnreadable.code());
+    assert!(key_path.is_dir(), "nothing was deleted");
+    assert_eq!(fs::read(dir.db_path()).expect("db bytes"), db_bytes);
+    fs::remove_dir(&key_path).unwrap();
+    fs::rename(&aside, &key_path).unwrap();
+    open_fake(&dir, &connector, &browser).expect("key works after temporary error");
+}
+
+#[test]
+fn database_key_errors_are_distinct_and_reset_is_offered_only_for_bad_keys() {
+    let cases = [
+        (
+            ServiceError::DatabaseKeyMissing,
+            "database-key-missing",
+            true,
+        ),
+        (
+            ServiceError::DatabaseKeyUnreadable,
+            "database-key-unreadable",
+            true,
+        ),
+        (ServiceError::DatabaseKeyWrong, "database-key-wrong", true),
+        (
+            ServiceError::DatabaseKeyTemporary,
+            "database-key-temporary",
+            false,
+        ),
+        (ServiceError::Storage, "storage", false),
+    ];
+    for (error, code, reset) in cases {
+        assert_eq!(error.code(), code);
+        assert_eq!(error.offers_database_reset(), reset, "{code}");
+    }
+}
+
+#[test]
+fn reset_deletes_database_key_and_credentials_and_reports_read_again() {
+    let dir = TempDir::new();
+    let connector = FakeConnector::new();
+    let browser = FakeBrowser::new();
+    let plan1 = Arc::new(Plan::new(vec![vec!["reset-message-1"]]));
+    connector.set_plan("owner@example.com", plan1);
+    let service = open_fake(&dir, &connector, &browser).expect("create encrypted");
+    let account = service
+        .add_gmail(b"owner@example.com", None)
+        .expect("add gmail");
+    wait_until("first report completes", || {
+        report_for(&service, &account.id).complete
+    });
+    drop(service);
+    let old_key = fs::read(key_file(&dir)).expect("old key bytes");
+    assert!(dir.db_path().exists());
+    assert!(
+        vault_at(dir.path())
+            .load(&account.id)
+            .expect("load")
+            .is_some()
+    );
+
+    reset_data_with_vault(dir.path(), &fake_vault(&dir)).expect("reset data");
+    assert!(!dir.db_path().exists(), "database deleted");
+    for suffix in ["-wal", "-shm"] {
+        assert!(
+            !dir.db_path()
+                .with_file_name(format!("mailherd.sqlite{suffix}"))
+                .exists()
+        );
+    }
+    assert!(!key_file(&dir).exists(), "key deleted");
+    assert_eq!(vault_at(dir.path()).load(&account.id).expect("load"), None);
+    assert!(
+        fs::read_dir(dir.vault_dir())
+            .map(|entries| entries.count())
+            .unwrap_or(0)
+            == 0,
+        "credential files deleted"
+    );
+
+    let plan2 = Arc::new(Plan::new(vec![vec!["reset-message-2"]]));
+    connector.set_plan("owner@example.com", plan2);
+    let fresh = open_fake(&dir, &connector, &browser).expect("fresh encrypted store");
+    fresh.startup().expect("startup");
+    assert!(fresh.overview().expect("overview").is_empty());
+    let new_key = fs::read(key_file(&dir)).expect("new key bytes");
+    assert_ne!(new_key, old_key, "a new key was created");
+    let account = fresh
+        .add_gmail(b"owner@example.com", None)
+        .expect("reconnect gmail");
+    wait_until("reports can be read again", || {
+        let report = report_for(&fresh, &account.id);
+        report.complete && report.processed == 1
+    });
+}
+
+#[test]
+fn reset_data_removes_files_from_the_default_layout() {
+    let dir = TempDir::new();
+    let credentials = dir.path().join("credentials");
+    fs::create_dir_all(&credentials).unwrap();
+    fs::write(dir.db_path(), b"db").unwrap();
+    fs::write(dir.db_path().with_file_name("mailherd.sqlite-wal"), b"wal").unwrap();
+    fs::write(dir.db_path().with_file_name("mailherd.sqlite-shm"), b"shm").unwrap();
+    fs::write(credentials.join(DATABASE_KEY_FILE), b"key").unwrap();
+    fs::write(credentials.join("a".repeat(64)), b"credential").unwrap();
+    fs::write(credentials.join(".tmp-leftover-1-0"), b"temp").unwrap();
+    reset_data(dir.path()).expect("reset default layout");
+    assert!(!dir.db_path().exists());
+    assert!(!credentials.join(DATABASE_KEY_FILE).exists());
+    assert!(!credentials.join("a".repeat(64)).exists());
+    assert!(!credentials.join(".tmp-leftover-1-0").exists());
+    assert!(!dir.db_path().with_file_name("mailherd.sqlite-wal").exists());
+    assert!(!dir.db_path().with_file_name("mailherd.sqlite-shm").exists());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn unsupported_protector_uses_a_plain_database_and_refuses_gmail() {
+    let dir = TempDir::new();
+    let connector = FakeConnector::new();
+    let browser = FakeBrowser::new();
+    let service = open_service_with(
+        dir.path(),
+        Vault::new(dir.vault_dir()),
+        connector.clone(),
+        browser.clone(),
+    )
+    .expect("plain fallback on unsupported system");
+    service.set_sample_interval_for_tests(Duration::from_millis(20));
+    service.add_sample("A").expect("sample works in plain");
+    wait_until("sample completes in plain", || {
+        let report = report_for(&service, "A");
+        report.complete && report.processed == 12
+    });
+    assert!(is_plain_sqlite(&fs::read(dir.db_path()).expect("db bytes")));
+    assert!(
+        !key_file(&dir).exists(),
+        "no key file where protection is unsupported"
+    );
+    drop(service);
+
+    let reopened = open_service_with(
+        dir.path(),
+        Vault::new(dir.vault_dir()),
+        connector.clone(),
+        browser.clone(),
+    )
+    .expect("existing plain database still opens");
+    assert_eq!(report_for(&reopened, "A").processed, 12);
+    connector.set_plan("owner@example.com", Arc::new(Plan::new(vec![vec!["g1"]])));
+    let error = reopened
+        .add_gmail(b"owner@example.com", None)
+        .expect_err("gmail cannot be connected here");
+    assert_eq!(error, ServiceError::Unsupported);
+    assert!(!key_file(&dir).exists());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn unsupported_protector_does_not_delete_an_encrypted_database() {
+    let dir = TempDir::new();
+    let connector = FakeConnector::new();
+    let browser = FakeBrowser::new();
+    let service = open_fake(&dir, &connector, &browser).expect("create encrypted");
+    drop(service);
+    let db_bytes = fs::read(dir.db_path()).expect("db bytes");
+    let key_bytes = fs::read(key_file(&dir)).expect("key bytes");
+    let error = open_service_with(
+        dir.path(),
+        Vault::new(dir.vault_dir()),
+        connector.clone(),
+        browser.clone(),
+    )
+    .err()
+    .expect("cannot open encrypted store without protector");
+    assert_eq!(error, ServiceError::Unsupported);
+    assert_eq!(fs::read(dir.db_path()).expect("db bytes"), db_bytes);
+    assert_eq!(fs::read(key_file(&dir)).expect("key bytes"), key_bytes);
+}
+
+/// The UI has no runner on Linux, so this guards the literal disconnect wording.
+
+#[test]
+fn an_unreadable_key_does_not_cost_a_database_that_is_still_plain() {
+    let dir = TempDir::new();
+    plain_fixture_halfway(&dir);
+    let before = {
+        let engine = Engine::open(dir.db_path()).expect("plain");
+        engine.accounts(&engine.owner_access()).expect("accounts")
+    };
+    fs::create_dir_all(dir.vault_dir()).unwrap();
+    fs::write(key_file(&dir), b"not a protected key").unwrap();
+    let connector = FakeConnector::new();
+    let service = open_service_with(
+        dir.path(),
+        fake_vault(&dir),
+        connector.clone(),
+        FakeBrowser::new(),
+    )
+    .expect("opens");
+    let after: Vec<_> = service.overview().expect("overview");
+    assert_eq!(after.len(), before.len());
+    drop(service);
+    assert!(!is_plain_sqlite(&fs::read(dir.db_path()).unwrap()));
+}

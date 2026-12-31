@@ -41,7 +41,7 @@ Cada identificador remite al mismo identificador en el [plan de pruebas](pruebas
 | T10 | Escrituras | Crítico | Una regla antigua actúa sobre correo protegido o sobre todo un hilo. Revalidar autorización, versión de regla, protección y alcance exacto justo antes de ejecutar. Cancelar ante incertidumbre. |
 | T11 | Agentes y avisos | Crítico | Un mensaje, modelo o aviso externo dirige una operación. Separar datos e instrucciones. Limitar herramientas por actor, cuenta y acción. Autenticar avisos y deduplicarlos. Solo pueden solicitar conciliación. |
 | T12 | Construcción | Crítico | Una dependencia o contribución obtiene secretos o altera artefactos. Aislar cambios no confiables, limitar permisos de automatización, fijar dependencias verificables y comprobar procedencia antes de publicar. |
-| T13 | Escritorio | Alto | Otro programa de la misma sesión o alguien con el equipo desbloqueado lee datos o credenciales. Cifrar las credenciales con el almacén del sistema y separar la carpeta de datos por usuario. El cifrado de Windows no protege frente a programas del mismo usuario. Ofrecer un bloqueo opcional y declarar ese límite. |
+| T13 | Escritorio | Alto | Otro programa de la misma sesión o alguien con el equipo desbloqueado lee datos o credenciales. Cifrar las credenciales y el inventario con el almacén del sistema y separar la carpeta de datos por usuario. El cifrado de Windows no protege frente a programas del mismo usuario. Ofrecer un bloqueo opcional y declarar ese límite. |
 | T14 | Interfaz integrada | Crítico | Un texto del correo o un recurso externo ejecuta órdenes desde la ventana. Cargar solo recursos incluidos, bloquear navegación y red, y permitir una lista cerrada de operaciones sin rutas, credenciales ni cursores. |
 
 ## Decisiones que debe respetar un prototipo
@@ -65,6 +65,8 @@ Cada identificador remite al mismo identificador en el [plan de pruebas](pruebas
 | Diagnóstico y auditoría | Registrar fase, resultado, referencia interna, actor y causa categorizada. Restringir acceso y cambios. Separar la evidencia mínima de reversión del diagnóstico. | Aplicar caducidad documentada. Excluir cuerpos, asuntos, direcciones, tokens, enlaces de continuación y respuestas íntegras. |
 
 Proteger almacenamiento persistente, temporales sensibles y copias mediante mecanismos mantenidos y cifrado autenticado cuando corresponda. Separar el acceso a claves del acceso a datos. Probar rotación y recuperación de claves sin incluirlas en el mismo respaldo. No incluir credenciales reutilizables en las copias del inventario. La elección del almacén, la retención y el coste de restauración quedan para evaluación.
+
+El inventario guardado se cifra con SQLCipher, incluidos el archivo principal, el WAL y los datos temporales. La clave aleatoria de 32 bytes se guarda en un archivo protegido por el almacén del sistema (DPAPI en Windows, usuario actual). Protege una copia de la carpeta de datos, un respaldo o el disco frente a otro usuario de Windows o a alguien sin la sesión iniciada. No protege frente a un programa que ya se ejecute como ese usuario en su sesión, que puede usar la misma clave, y no sustituye la revocación del permiso en Google. En sistemas sin protector del sistema, MailHerd usa una base sin cifrar porque no permite conectar cuentas de Gmail. Las licencias de las dependencias (SQLCipher de estilo BSD y OpenSSL Apache-2.0) constan en el [ADR 0003](../adr/0003-aplicacion-de-escritorio.md).
 
 ### Incidentes y recuperación
 

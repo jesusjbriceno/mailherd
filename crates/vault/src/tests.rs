@@ -303,3 +303,157 @@ fn windows_dpapi_round_trip() {
     vault.delete(account).expect("delete");
     assert_eq!(vault.load(account).expect("after delete"), None);
 }
+
+struct EntropyProtector {
+    entropies: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl Protector for EntropyProtector {
+    fn protect(&self, plaintext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, VaultError> {
+        self.entropies.lock().unwrap().push(entropy.to_vec());
+        let mut out = b"FAKE1".to_vec();
+        out.extend(plaintext.iter().map(|b| b ^ 0x5A));
+        Ok(out)
+    }
+
+    fn unprotect(&self, protected: &[u8], _entropy: &[u8]) -> Result<Vec<u8>, VaultError> {
+        let Some(rest) = protected.strip_prefix(b"FAKE1") else {
+            return Err(VaultError::Unreadable);
+        };
+        Ok(rest.iter().map(|b| b ^ 0x5A).collect())
+    }
+}
+
+#[test]
+fn database_key_debug_is_redacted_and_generation_is_random() {
+    let key = DatabaseKey::generate().expect("generate key");
+    assert_eq!(key.as_bytes().len(), 32);
+    assert_ne!(key.as_bytes(), &[0u8; 32]);
+    let hex: String = key.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    let rendered = format!("{key:?}");
+    assert_eq!(rendered, "<redacted>");
+    assert!(!rendered.contains(&hex));
+    assert!(!rendered.contains("database-key-sentinel"));
+    let other = DatabaseKey::generate().expect("second key");
+    assert_ne!(key.as_bytes(), other.as_bytes());
+}
+
+#[test]
+fn database_key_file_uses_its_own_entropy_and_atomic_replace() {
+    let dir = TempDir::new();
+    let entropies = Arc::new(Mutex::new(Vec::new()));
+    let vault = Vault::with_protector(
+        dir.path(),
+        Box::new(EntropyProtector {
+            entropies: entropies.clone(),
+        }),
+    );
+    let account = "gmail:owner@example.com";
+    vault
+        .save(account, &credential("one"))
+        .expect("save credential");
+    let key = DatabaseKey::generate().expect("key");
+    vault.save_database_key(&key).expect("save key");
+    let recorded = entropies.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0], account.as_bytes());
+    assert!(!recorded[1].is_empty());
+    assert_ne!(recorded[1], recorded[0], "key entropy is distinct");
+    assert_eq!(
+        vault.load_database_key().expect("load key").as_ref(),
+        Some(&key)
+    );
+    let key_path = dir.path().join(DATABASE_KEY_FILE);
+    let bytes = fs::read(&key_path).expect("key bytes");
+    assert!(bytes.starts_with(b"FAKE1"));
+    let raw = key.as_bytes();
+    assert!(
+        !bytes.windows(32).any(|window| window == raw),
+        "protected key file must not contain the raw key"
+    );
+    let new_key = DatabaseKey::generate().expect("new key");
+    vault.save_database_key(&new_key).expect("replace key");
+    assert_eq!(
+        vault.load_database_key().expect("load new key").as_ref(),
+        Some(&new_key)
+    );
+    let names: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.iter().all(|name| !name.starts_with(".tmp-")));
+}
+
+#[test]
+fn database_key_missing_is_none_and_bad_lengths_are_unreadable() {
+    let dir = TempDir::new();
+    let vault = Vault::with_protector(dir.path(), Box::new(FakeProtector::new()));
+    assert_eq!(vault.load_database_key().expect("missing"), None);
+    let key = DatabaseKey::generate().expect("key");
+    vault.save_database_key(&key).expect("save key");
+    let key_path = dir.path().join(DATABASE_KEY_FILE);
+    let original = fs::read(&key_path).expect("read key");
+    // Truncated protected file: unprotect yields fewer than 32 bytes.
+    fs::write(&key_path, &original[..original.len() - 5]).unwrap();
+    assert_eq!(vault.load_database_key(), Err(VaultError::Unreadable));
+    // Correctly protected but wrong plaintext length.
+    let protected_31 = FakeProtector::new()
+        .protect(&[7u8; 31], b"entropy")
+        .unwrap();
+    fs::write(&key_path, protected_31).unwrap();
+    assert_eq!(vault.load_database_key(), Err(VaultError::Unreadable));
+    let protected_33 = FakeProtector::new()
+        .protect(&[7u8; 33], b"entropy")
+        .unwrap();
+    fs::write(&key_path, protected_33).unwrap();
+    assert_eq!(vault.load_database_key(), Err(VaultError::Unreadable));
+    // Garbage is unreadable too, and nothing was removed.
+    fs::write(&key_path, b"not protected").unwrap();
+    assert_eq!(vault.load_database_key(), Err(VaultError::Unreadable));
+    assert!(key_path.exists());
+    fs::write(&key_path, original).unwrap();
+    assert_eq!(
+        vault.load_database_key().expect("restored").as_ref(),
+        Some(&key)
+    );
+}
+
+#[test]
+fn database_key_delete_is_idempotent_and_retain_keeps_the_key() {
+    let dir = TempDir::new();
+    let vault = Vault::with_protector(dir.path(), Box::new(FakeProtector::new()));
+    let account = "gmail:owner@example.com";
+    vault
+        .save(account, &credential("one"))
+        .expect("save credential");
+    let key = DatabaseKey::generate().expect("key");
+    vault.save_database_key(&key).expect("save key");
+    vault
+        .retain(std::iter::empty::<&str>())
+        .expect("retain none");
+    assert_eq!(vault.load(account).expect("credential gone"), None);
+    assert_eq!(
+        vault.load_database_key().expect("key kept").as_ref(),
+        Some(&key)
+    );
+    vault.delete_database_key().expect("delete key");
+    vault.delete_database_key().expect("delete key again");
+    assert_eq!(vault.load_database_key().expect("gone"), None);
+}
+
+#[test]
+fn protector_support_is_reported() {
+    let dir = TempDir::new();
+    let fake = Vault::with_protector(dir.path(), Box::new(FakeProtector::new()));
+    assert!(fake.database_keys_supported());
+    #[cfg(not(windows))]
+    {
+        let default = Vault::new(dir.path());
+        assert!(!default.database_keys_supported());
+    }
+    #[cfg(windows)]
+    {
+        let default = Vault::new(dir.path());
+        assert!(default.database_keys_supported());
+    }
+}

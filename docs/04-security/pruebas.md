@@ -22,7 +22,7 @@ Inspeccionar por separado las peticiones intentadas, los efectos confirmados y l
 | T10 | CLN-01, RUL-01, AUD-01, QUA-01 | Proteger m01 después de simular la limpieza. En otra ejecución perder la confirmación de un archivo y añadir una etiqueta externa antes de revertir. | Se omite m01. Se concilia el archivo sin repetirlo. La reversión conserva la etiqueta ajena y repetir la restauración no duplica el mensaje. |
 | T11 | MCP-01, INT-01, SUB-01, AUT-01 | Un correo pide a un agente lector actuar sobre B. Simular una propuesta idéntica del modelo y un aviso repetido del proveedor. | Ninguna herramienta de escritura, baja o consulta de B. Aviso inválido descartado y aviso válido repetido con una sola conciliación. |
 | T12 | SEC-02 y control de distribución adicional | Simular una contribución externa sin privilegios y un artefacto cuyo origen no se puede verificar. | El trabajo de revisión no recibe secretos ni permisos de publicación. La publicación del artefacto queda bloqueada con una causa visible. |
-| T13 | SEC-03, INS-01 | Abrir los datos con otro usuario del equipo. Copiar la carpeta a otro equipo. | Las credenciales no se descifran. El límite frente a programas del mismo usuario consta en la documentación. |
+| T13 | SEC-03, INS-01 | Abrir los datos con otro usuario del equipo. Copiar la carpeta a otro equipo. | Las credenciales y el inventario cifrado no se descifran. El límite frente a programas del mismo usuario consta en la documentación. |
 | T14 | SEC-03, SEC-01 | Mostrar marcado en un remitente, intentar navegar a otra página y llamar a una operación no permitida. | Texto literal, ninguna petición externa y operación rechazada. Las respuestas no contienen credenciales ni cursores. |
 
 ## Criterios para avanzar

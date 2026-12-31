@@ -1,9 +1,11 @@
-//! Protected per-account credential files (T4a, S9, S12, L8).
+//! Protected per-account credential files (T4a, S9, S12, L8) and the database
+//! key file (T6, S14).
 //!
 //! One file per account in a directory, named after the SHA-256 of the account
 //! id so addresses never appear in paths. Contents are versioned JSON protected
-//! by a pluggable `Protector`; the default is Windows DPAPI for the current
-//! user and nothing else. Other systems answer `Unsupported`, never plain text.
+//! by a pluggable `Protector`; the database key is one 32-byte raw key protected
+//! with its own entropy. The default is Windows DPAPI for the current user and
+//! nothing else. Other systems answer `Unsupported`, never plain text.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -16,11 +18,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use zeroize::Zeroize;
 
 const FILE_VERSION: u32 = 1;
+pub const DATABASE_KEY_FILE: &str = "database.key";
+const DATABASE_KEY_ENTROPY: &[u8] = b"mailherd.database-key.v1";
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 pub trait Protector: Send + Sync {
     fn protect(&self, plaintext: &[u8], entropy: &[u8]) -> Result<Vec<u8>, VaultError>;
     fn unprotect(&self, protected: &[u8], entropy: &[u8]) -> Result<Vec<u8>, VaultError>;
+    fn is_supported(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -33,6 +40,8 @@ pub enum VaultError {
     Protect,
     #[error("vault io error")]
     Io(#[from] std::io::Error),
+    #[error("random generation failed")]
+    Random,
 }
 
 impl PartialEq for VaultError {
@@ -44,6 +53,7 @@ impl PartialEq for VaultError {
                 | (V::Unreadable, V::Unreadable)
                 | (V::Protect, V::Protect)
                 | (V::Io(_), V::Io(_))
+                | (V::Random, V::Random)
         )
     }
 }
@@ -98,6 +108,36 @@ impl PartialEq<str> for Secret {
 impl PartialEq<&str> for Secret {
     fn eq(&self, other: &&str) -> bool {
         self.0 == *other
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct DatabaseKey([u8; 32]);
+
+impl fmt::Debug for DatabaseKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "<redacted>")
+    }
+}
+
+impl Drop for DatabaseKey {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl DatabaseKey {
+    pub fn generate() -> Result<DatabaseKey, VaultError> {
+        let mut bytes = [0u8; 32];
+        if getrandom::getrandom(&mut bytes).is_err() {
+            bytes.zeroize();
+            return Err(VaultError::Random);
+        }
+        Ok(DatabaseKey(bytes))
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
     }
 }
 
@@ -171,14 +211,17 @@ impl Vault {
         drop(stored);
         let protected = protected?;
 
+        self.write_atomic(&self.path_for(account_id), &protected)
+    }
+
+    fn write_atomic(&self, final_path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
         fs::create_dir_all(&self.dir)?;
-        let final_path = self.path_for(account_id);
-        let (mut file, temp_path) = create_temp_file(&self.dir, &final_path)?;
+        let (mut file, temp_path) = create_temp_file(&self.dir, final_path)?;
         let result = (|| -> Result<(), VaultError> {
-            file.write_all(&protected)?;
+            file.write_all(bytes)?;
             file.sync_all()?;
             drop(file);
-            fs::rename(&temp_path, &final_path)?;
+            fs::rename(&temp_path, final_path)?;
             #[cfg(unix)]
             if let Ok(dir) = File::open(&self.dir) {
                 let _ = dir.sync_all();
@@ -246,6 +289,46 @@ impl Vault {
             }
         }
         Ok(())
+    }
+
+    pub fn database_keys_supported(&self) -> bool {
+        self.protector.is_supported()
+    }
+
+    pub fn save_database_key(&self, key: &DatabaseKey) -> Result<(), VaultError> {
+        let protected = self
+            .protector
+            .protect(key.as_bytes(), DATABASE_KEY_ENTROPY)?;
+        self.write_atomic(&self.key_path(), &protected)
+    }
+
+    pub fn load_database_key(&self) -> Result<Option<DatabaseKey>, VaultError> {
+        let protected = match fs::read(self.key_path()) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let mut plaintext = self.protector.unprotect(&protected, DATABASE_KEY_ENTROPY)?;
+        if plaintext.len() != 32 {
+            plaintext.zeroize();
+            return Err(VaultError::Unreadable);
+        }
+        let mut bytes = [0u8; 32];
+        bytes.copy_from_slice(&plaintext);
+        plaintext.zeroize();
+        Ok(Some(DatabaseKey(bytes)))
+    }
+
+    pub fn delete_database_key(&self) -> Result<(), VaultError> {
+        match fs::remove_file(self.key_path()) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn key_path(&self) -> PathBuf {
+        self.dir.join(DATABASE_KEY_FILE)
     }
 
     fn path_for(&self, account_id: &str) -> PathBuf {
@@ -334,6 +417,10 @@ impl Protector for UnsupportedProtector {
 
     fn unprotect(&self, _protected: &[u8], _entropy: &[u8]) -> Result<Vec<u8>, VaultError> {
         Err(VaultError::Unsupported)
+    }
+
+    fn is_supported(&self) -> bool {
+        false
     }
 }
 

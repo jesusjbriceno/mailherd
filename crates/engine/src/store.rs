@@ -6,9 +6,11 @@ use crate::engine::{AbortPoint, EngineError};
 use rusqlite::Connection;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
+use zeroize::{Zeroize, Zeroizing};
 
 pub(crate) const SCHEMA_VERSION: i64 = 1;
 
@@ -99,6 +101,7 @@ pub(crate) struct StoreInner {
     path: PathBuf,
     lock: Arc<LockSlot>,
     pub abort_point: std::sync::atomic::AtomicU8,
+    key: Option<Zeroizing<[u8; 32]>>,
 }
 
 /// Clonable handle over one SQLite store.
@@ -160,8 +163,40 @@ fn restrict(_: &Path) -> Result<(), EngineError> {
     Ok(())
 }
 
-fn open_connection(path: &Path) -> Result<Connection, EngineError> {
+fn set_key(conn: &Connection, key: &[u8; 32]) -> Result<(), EngineError> {
+    use std::fmt::Write;
+    let mut sql = String::with_capacity(96);
+    sql.push_str("PRAGMA key = \"x'");
+    for byte in key {
+        let _ = write!(&mut sql, "{byte:02x}");
+    }
+    sql.push_str("'\";");
+    let result = conn.execute_batch(&sql);
+    sql.zeroize();
+    result.map_err(EngineError::Storage)
+}
+
+fn read_user_version(conn: &Connection) -> Result<i64, EngineError> {
+    match conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)) {
+        Ok(version) => Ok(version),
+        Err(rusqlite::Error::SqliteFailure(error, _))
+            if error.code == rusqlite::ErrorCode::NotADatabase =>
+        {
+            Err(EngineError::WrongKey)
+        }
+        Err(error) => Err(EngineError::Storage(error)),
+    }
+}
+
+fn open_connection(path: &Path, key: Option<&[u8; 32]>) -> Result<Connection, EngineError> {
     let conn = Connection::open(path).map_err(EngineError::Storage)?;
+    if let Some(key) = key {
+        set_key(&conn, key)?;
+        // First read after the key: a wrong key answers NotADatabase.
+        let _ = read_user_version(&conn)?;
+    }
+    conn.execute_batch("PRAGMA temp_store = MEMORY")
+        .map_err(EngineError::Storage)?;
     let _: String = conn
         .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))
         .map_err(EngineError::Storage)?;
@@ -175,6 +210,199 @@ fn open_connection(path: &Path) -> Result<Connection, EngineError> {
     conn.busy_timeout(Duration::from_millis(5000))
         .map_err(EngineError::Storage)?;
     Ok(conn)
+}
+
+/// What a database file holds, told by its first bytes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DatabaseKind {
+    Missing,
+    Plain,
+    Encrypted,
+}
+
+pub fn database_kind(path: &Path) -> Result<DatabaseKind, EngineError> {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(DatabaseKind::Missing);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let mut header = [0u8; 16];
+    let mut filled = 0;
+    while filled < header.len() {
+        let read = file.read(&mut header[filled..])?;
+        if read == 0 {
+            break;
+        }
+        filled += read;
+    }
+    if filled == 0 {
+        return Ok(DatabaseKind::Missing);
+    }
+    if filled == header.len() && header == *b"SQLite format 3\0" {
+        Ok(DatabaseKind::Plain)
+    } else {
+        Ok(DatabaseKind::Encrypted)
+    }
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    PathBuf::from(format!("{}{}", path.display(), suffix))
+}
+
+fn convert_temp_path(path: &Path) -> PathBuf {
+    with_suffix(path, ".encrypt-tmp")
+}
+
+fn remove_if_exists(path: &Path) -> Result<(), EngineError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn cleanup_convert_temp(temp: &Path) -> Result<(), EngineError> {
+    remove_if_exists(temp)?;
+    for suffix in ["-wal", "-shm", "-journal"] {
+        remove_if_exists(&with_suffix(temp, suffix))?;
+    }
+    Ok(())
+}
+
+fn table_counts(conn: &Connection) -> Result<Vec<(String, u64)>, EngineError> {
+    let mut statement = conn.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+         ORDER BY name",
+    )?;
+    let names: Vec<String> = statement
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut counts = Vec::with_capacity(names.len());
+    for name in names {
+        let quoted = format!("\"{}\"", name.replace('"', "\"\""));
+        let count: i64 =
+            conn.query_row(&format!("SELECT COUNT(*) FROM {quoted}"), [], |r| r.get(0))?;
+        counts.push((name, count as u64));
+    }
+    Ok(counts)
+}
+
+fn attach_encrypted(conn: &Connection, temp: &Path, key: &[u8; 32]) -> Result<(), EngineError> {
+    use std::fmt::Write;
+    let path = temp.to_string_lossy();
+    let mut sql = String::with_capacity(path.len() + 128);
+    sql.push_str("ATTACH DATABASE '");
+    for ch in path.chars() {
+        if ch == '\'' {
+            sql.push_str("''");
+        } else {
+            sql.push(ch);
+        }
+    }
+    sql.push_str("' AS encrypted KEY \"x'");
+    for byte in key {
+        let _ = write!(&mut sql, "{byte:02x}");
+    }
+    sql.push_str("'\";");
+    let result = conn.execute_batch(&sql);
+    sql.zeroize();
+    result.map_err(EngineError::Storage)
+}
+
+fn verify_converted(
+    temp: &Path,
+    key: &[u8; 32],
+    version: i64,
+    counts: &[(String, u64)],
+) -> Result<(), EngineError> {
+    let conn = Connection::open(temp).map_err(EngineError::Storage)?;
+    set_key(&conn, key)?;
+    conn.execute_batch("PRAGMA temp_store = MEMORY")
+        .map_err(EngineError::Storage)?;
+    let actual_version = read_user_version(&conn)?;
+    if actual_version != version {
+        return Err(EngineError::Invalid("converted database version mismatch"));
+    }
+    let integrity: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+    if integrity != "ok" {
+        return Err(EngineError::Invalid(
+            "converted database failed integrity check",
+        ));
+    }
+    if table_counts(&conn)? != counts {
+        return Err(EngineError::Invalid("converted database row counts differ"));
+    }
+    Ok(())
+}
+
+fn sync_file(path: &Path) -> Result<(), EngineError> {
+    let file = OpenOptions::new().read(true).write(true).open(path)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn sync_parent(path: &Path) {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent()
+        && let Ok(dir) = File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+fn convert_plain_to_encrypted(path: &Path, key: &[u8; 32]) -> Result<(), EngineError> {
+    let temp = convert_temp_path(path);
+    cleanup_convert_temp(&temp)?;
+    let result = (|| -> Result<(), EngineError> {
+        let conn = Connection::open(path).map_err(EngineError::Storage)?;
+        conn.execute_batch("PRAGMA temp_store = MEMORY")
+            .map_err(EngineError::Storage)?;
+        conn.busy_timeout(Duration::from_millis(5000))
+            .map_err(EngineError::Storage)?;
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(EngineError::Storage)?;
+        let counts = table_counts(&conn)?;
+        let (busy, _, _): (i64, i64, i64) = conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .map_err(EngineError::Storage)?;
+        if busy != 0 {
+            return Err(EngineError::Io(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "database checkpoint did not finish",
+            )));
+        }
+        attach_encrypted(&conn, &temp, key)?;
+        conn.execute_batch("SELECT sqlcipher_export('encrypted');")
+            .map_err(EngineError::Storage)?;
+        conn.pragma_update(Some("encrypted"), "user_version", version)
+            .map_err(EngineError::Storage)?;
+        conn.execute_batch("DETACH DATABASE encrypted;")
+            .map_err(EngineError::Storage)?;
+        drop(conn);
+
+        verify_converted(&temp, key, version, &counts)?;
+        restrict(&temp)?;
+        sync_file(&temp)?;
+        // Never leave an old plain WAL or shared-memory file next to the new
+        // encrypted database: SQLite must not replay it over the new file.
+        remove_if_exists(&with_suffix(path, "-wal"))?;
+        remove_if_exists(&with_suffix(path, "-shm"))?;
+        remove_if_exists(&with_suffix(path, "-journal"))?;
+        std::fs::rename(&temp, path)?;
+        sync_parent(path);
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = cleanup_convert_temp(&temp);
+    }
+    result
 }
 
 pub(crate) fn migrate(conn: &Connection) -> Result<(), EngineError> {
@@ -200,26 +428,50 @@ impl Store {
         }
         let lock = acquire_lock(path)?;
         restrict(path)?;
-        let conn = open_connection(path)?;
+        let conn = open_connection(path, None)?;
         migrate(&conn)?;
         Ok(Store(Arc::new(StoreInner {
             conn: Mutex::new(conn),
             path: path.to_path_buf(),
             lock,
             abort_point: std::sync::atomic::AtomicU8::new(0),
+            key: None,
+        })))
+    }
+
+    pub(crate) fn open_encrypted(path: &Path, key: &[u8; 32]) -> Result<Store, EngineError> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let lock = acquire_lock(path)?;
+        let kind = database_kind(path)?;
+        restrict(path)?;
+        if matches!(kind, DatabaseKind::Plain) {
+            convert_plain_to_encrypted(path, key)?;
+        }
+        let conn = open_connection(path, Some(key))?;
+        migrate(&conn)?;
+        Ok(Store(Arc::new(StoreInner {
+            conn: Mutex::new(conn),
+            path: path.to_path_buf(),
+            lock,
+            abort_point: std::sync::atomic::AtomicU8::new(0),
+            key: Some(Zeroizing::new(*key)),
         })))
     }
 
     /// A second connection to the same store inside this process. The OS file
     /// lock is shared, so two threads can race for work on two connections.
     pub(crate) fn handle(&self) -> Result<Store, EngineError> {
-        let conn = open_connection(&self.0.path)?;
+        let key = self.0.key.as_deref();
+        let conn = open_connection(&self.0.path, key)?;
         migrate(&conn)?;
         Ok(Store(Arc::new(StoreInner {
             conn: Mutex::new(conn),
             path: self.0.path.clone(),
             lock: Arc::clone(&self.0.lock),
             abort_point: std::sync::atomic::AtomicU8::new(0),
+            key: key.map(|key| Zeroizing::new(*key)),
         })))
     }
 
@@ -254,3 +506,49 @@ impl Store {
 }
 
 use crate::engine::AbortPoint::{AfterCommit, AfterReserve, InsideCommitAfterRows};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> TempDir {
+            let path = std::env::temp_dir().join(format!(
+                "mailherd-store-unit-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos())
+            ));
+            std::fs::create_dir_all(&path).expect("temp dir");
+            TempDir(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn connections_use_memory_temp_store() {
+        let dir = TempDir::new();
+        let key = [0xAB; 32];
+        let path = dir.0.join("encrypted.sqlite");
+        let conn = open_connection(&path, Some(&key)).expect("encrypted conn");
+        let temp_store: i64 = conn
+            .query_row("PRAGMA temp_store", [], |r| r.get(0))
+            .expect("temp_store");
+        assert_eq!(temp_store, 2, "temp_store must be MEMORY");
+        drop(conn);
+        let plain_path = dir.0.join("plain.sqlite");
+        let plain = open_connection(&plain_path, None).expect("plain conn");
+        let temp_store: i64 = plain
+            .query_row("PRAGMA temp_store", [], |r| r.get(0))
+            .expect("temp_store");
+        assert_eq!(temp_store, 2, "plain connections also avoid temp files");
+    }
+}

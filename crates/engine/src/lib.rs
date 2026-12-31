@@ -21,4 +21,5 @@ pub use engine::{
 };
 pub use provider::{MailProvider, Metadata, Page, ProviderError};
 pub use report::Report;
+pub use store::{DatabaseKind, database_kind};
 pub use synthetic::{Fault, SAMPLE_CUTOFF, SyntheticProvider, Trigger};

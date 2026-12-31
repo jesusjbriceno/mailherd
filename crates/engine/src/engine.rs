@@ -69,6 +69,9 @@ pub enum EngineError {
     /// Database schema is newer than this build supports.
     #[error("schema is newer than supported ({SCHEMA_VERSION})")]
     SchemaTooNew,
+    /// The key does not open the encrypted database.
+    #[error("database key rejected")]
+    WrongKey,
     #[error("storage error")]
     Storage(#[from] rusqlite::Error),
     #[error("file system error")]
@@ -87,6 +90,7 @@ impl PartialEq for EngineError {
             | (E::Cycle, E::Cycle)
             | (E::StoreLocked, E::StoreLocked)
             | (E::SchemaTooNew, E::SchemaTooNew)
+            | (E::WrongKey, E::WrongKey)
             | (E::Storage(_), E::Storage(_))
             | (E::Io(_), E::Io(_)) => true,
             (E::Invalid(a), E::Invalid(b)) => a == b,
@@ -245,6 +249,16 @@ impl Engine {
     ) -> Result<Engine, EngineError> {
         let store = Store::open(path.as_ref())?;
         Ok(Engine { store, config })
+    }
+
+    /// Opens (or creates) an encrypted store with a 32-byte key. An existing
+    /// plain store is converted under the same OS lock; handles keep the key.
+    pub fn open_encrypted(path: impl AsRef<Path>, key: &[u8; 32]) -> Result<Engine, EngineError> {
+        let store = Store::open_encrypted(path.as_ref(), key)?;
+        Ok(Engine {
+            store,
+            config: EngineConfig::default(),
+        })
     }
 
     /// A second engine handle on its own connection (same process, same lock).
