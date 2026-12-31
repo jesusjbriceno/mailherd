@@ -69,11 +69,8 @@ function Quit-App {
     Press 'Salir por completo' { -not (Get-Process MailHerd -ErrorAction SilentlyContinue) }
 }
 function Test-Contains([string]$file, [string]$text) {
-    try {
-        $s = [IO.File]::Open($file, 'Open', 'Read', 'ReadWrite, Delete')
-        $m = New-Object IO.MemoryStream; $s.CopyTo($m); $s.Close()
-    } catch { return $false }
-    $raw = $m.ToArray()
+    # A file that cannot be read stops the check instead of passing as clean.
+    $raw = [IO.File]::ReadAllBytes($file)
     return [Text.Encoding]::GetEncoding(28591).GetString($raw).Contains($text) -or
         [Text.Encoding]::Unicode.GetString($raw).Contains($text)
 }
@@ -124,20 +121,27 @@ try {
     }
     Shot 'imap-form'
     $unreachable = 'No se ha podido conectar con el servidor. Revisa el nombre y la conexión a internet.'
-    Press 'Conectar' { Find $unreachable }
+    # One press only: the answer depends on the network and may take a while.
+    (Find 'Conectar' ([Windows.Automation.ControlType]::Button)).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    [void](WaitFor $unreachable 90)
     Shot 'imap-error'
     if ((Find 'Contraseña de aplicación' $edit).GetCurrentPattern($value).Current.Value) {
         throw 'the password is still in the form'
     }
     if (@(Get-ChildItem $vault -Force).Count -ne $before) { throw 'a credential was saved after the error' }
-    foreach ($file in Get-ChildItem $data -Recurse -File -Force | Where-Object { -not $_.FullName.StartsWith($vault) }) {
-        if (Test-Contains $file.FullName $invented) { throw "password found in $($file.Name)" }
-    }
     Press 'Cancelar' { -not (Find 'Servidor IMAP' $edit) }
-    Write-Output 'imap form: explained the error and kept no password'
+    Write-Output 'imap form: explained the error and saved no credential'
 
     $step = 'close and reopen'
     Quit-App
+    Start-Sleep -Seconds 5
+    # With the app closed every file can be read.
+    $files = @(Get-ChildItem $data -Recurse -File -Force | Where-Object { -not $_.FullName.StartsWith($vault) })
+    if ($files.Count -eq 0) { throw 'no files to scan' }
+    foreach ($file in $files) {
+        if (Test-Contains $file.FullName $invented) { throw "password found in $($file.Name)" }
+    }
+    Write-Output "scanned $($files.Count) files: no password"
     Open-App
     [void](WaitFor 'Completo' 60)
     if (Find 'Probar con cuentas de ejemplo') { throw 'the inventories were lost' }
@@ -147,7 +151,9 @@ try {
     Remove-AppxPackage -Package $app.PackageFullName
     Start-Sleep -Seconds 3
     if (Get-AppxPackage -Name UniversoInvisible.MailHerd.Test) { throw 'still installed' }
-    Write-Output "removed; data left behind: $(Test-Path $data)"
+    # PRIVACY.md promises this.
+    if (Test-Path $data) { throw 'the data is still there after removing the package' }
+    Write-Output 'removed with its data'
     Write-Output 'PASS'
 } catch {
     $reason = "FAILED at ${step}: $_"

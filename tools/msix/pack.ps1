@@ -16,7 +16,7 @@ $conf = Get-Content (Join-Path $root 'apps\desktop\tauri.conf.json') -Raw | Conv
 $v = [version]$conf.version
 $version = '{0}.{1}.{2}.0' -f ($v.Major + 1), $v.Minor, $v.Build
 
-$makeappx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\makeappx.exe" |
+$makeappx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\makeappx.exe" -ErrorAction SilentlyContinue |
     Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
 if (-not $makeappx) { throw 'makeappx.exe not found: install the Windows SDK' }
 
