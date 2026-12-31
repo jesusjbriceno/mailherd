@@ -958,3 +958,6 @@ impl MailProvider for ImapProvider {
             })
     }
 }
+
+#[cfg(test)]
+mod tests;
