@@ -319,6 +319,7 @@ function closeImap() {
 function cancelImap() {
   const wasBusy = imapBusy
   closeImap()
+  // One connection at a time: the same command cancels Gmail and IMAP.
   if (wasBusy) invoke('cancel_gmail').catch(error => fail(error, 'imap'))
 }
 imapDialog.addEventListener('cancel', event => {
@@ -349,7 +350,12 @@ imapForm.addEventListener('submit', async event => {
     })
     imapPassword.value = ''
     await pending
-    if (attempt !== imapAttempt) return
+    if (attempt !== imapAttempt) {
+      // Cancelling came too late: the account is there and must not surprise.
+      say('La cuenta ya se había conectado antes de cancelar. Si no la quieres, pulsa Desconectar o Borrar.')
+      await refresh()
+      return
+    }
     closeImap()
     say('Cuenta conectada. El inventario ha empezado.')
     await refresh()
