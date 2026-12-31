@@ -75,10 +75,22 @@ impl DeadlineStream {
     }
 }
 
+/// macOS refuses to change the timeout of a connection the peer has already
+/// closed, with EINVAL. The timeout itself is never zero, so it means "closed".
+fn closed_by_peer(error: std::io::Error) -> std::io::Error {
+    if error.kind() == std::io::ErrorKind::InvalidInput {
+        std::io::ErrorKind::NotConnected.into()
+    } else {
+        error
+    }
+}
+
 impl Read for DeadlineStream {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let timeout = self.effective_timeout()?;
-        self.inner.set_read_timeout(Some(timeout))?;
+        self.inner
+            .set_read_timeout(Some(timeout))
+            .map_err(closed_by_peer)?;
         self.inner.read(buf)
     }
 }
@@ -86,13 +98,17 @@ impl Read for DeadlineStream {
 impl Write for DeadlineStream {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let timeout = self.effective_timeout()?;
-        self.inner.set_write_timeout(Some(timeout))?;
+        self.inner
+            .set_write_timeout(Some(timeout))
+            .map_err(closed_by_peer)?;
         self.inner.write(buf)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
         let timeout = self.effective_timeout()?;
-        self.inner.set_write_timeout(Some(timeout))?;
+        self.inner
+            .set_write_timeout(Some(timeout))
+            .map_err(closed_by_peer)?;
         self.inner.flush()
     }
 }
@@ -848,4 +864,37 @@ pub(crate) fn connect_and_login(
     session.list_special_use =
         has_capability(&caps, b"LIST-EXTENDED") && has_capability(&caps, b"SPECIAL-USE");
     Ok(session)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, TcpListener};
+
+    /// A connection that the peer has already reset.
+    fn reset_connection() -> DeadlineStream {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+        let mut client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        let (peer, _) = listener.accept().expect("accept");
+        client.write_all(b"unread").expect("write");
+        std::thread::sleep(Duration::from_millis(100));
+        // Closing with unread bytes resets the connection.
+        drop(peer);
+        std::thread::sleep(Duration::from_millis(100));
+        DeadlineStream::new(client, Duration::from_secs(1))
+    }
+
+    #[test]
+    fn a_reset_connection_is_reported_as_closed() {
+        let read = reset_connection()
+            .read(&mut [0; 8])
+            .expect_err("reset on read");
+        let write = reset_connection().write(b"x").expect_err("reset on write");
+        let kinds = (read.kind(), write.kind());
+        assert!(
+            matches!(map_runtime_io(read), WireError::ConnectionClosed)
+                && matches!(map_runtime_io(write), WireError::ConnectionClosed),
+            "not recognised as closed: {kinds:?}"
+        );
+    }
 }
