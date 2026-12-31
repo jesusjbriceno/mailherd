@@ -1569,3 +1569,34 @@ fn removing_the_samples_keeps_gmail_and_survives_a_restart() {
     assert_eq!(left[0].account.id, account.id);
     assert!(connector.revoke_calls().is_empty());
 }
+
+#[test]
+fn google_revokes_whole_projects() {
+    let real = "123456-abc.apps.googleusercontent.com";
+    assert!(same_project(real, real));
+    assert!(same_project(real, "123456-def.apps.googleusercontent.com"));
+    assert!(!same_project(real, "654321-abc.apps.googleusercontent.com"));
+    assert!(!same_project("client-a", "client-b"));
+}
+
+#[test]
+fn disconnecting_tells_why_google_did_not_revoke() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let service = service_with(engine, &dir, &connector, &FakeBrowser::new());
+    let account = service.add_gmail(b"owner@example.com", None).expect("add");
+    connector.set_revoke_fail(true);
+    let result = service.disconnect(&account.id).expect("disconnect");
+    assert_eq!((result.revoked, result.cause), (false, Some("interrupted")));
+
+    connector.set_revoke_fail(false);
+    let account = service.add_gmail(b"owner@example.com", None).expect("add");
+    let result = service.disconnect(&account.id).expect("disconnect");
+    assert_eq!((result.revoked, result.cause), (true, None));
+
+    let account = service.add_gmail(b"owner@example.com", None).expect("add");
+    vault_at(dir.path()).delete(&account.id).expect("delete");
+    let result = service.disconnect(&account.id).expect("disconnect");
+    assert_eq!((result.revoked, result.cause), (false, Some("unreadable")));
+}

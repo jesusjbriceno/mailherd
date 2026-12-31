@@ -147,7 +147,10 @@ pub struct OverviewItem {
 #[serde(rename_all = "camelCase")]
 pub struct DisconnectResult {
     pub account: AccountInfo,
+    /// Google accepted the request. It may take a while to apply it.
     pub revoked: bool,
+    /// Categorical code of the failure otherwise.
+    pub cause: Option<&'static str>,
 }
 
 pub trait BrowserOpener: Send + Sync {
@@ -586,13 +589,14 @@ impl Service {
             (loaded.ok().flatten(), self.inner.vault.delete(account))
         };
         let revoked = match credential {
-            Some(credential) => self.inner.connector.revoke(&credential).is_ok(),
-            None => false,
+            Some(credential) => self.inner.connector.revoke(&credential),
+            None => Err(ServiceError::CredentialUnreadable),
         };
         deleted.map_err(map_vault)?;
         Ok(DisconnectResult {
             account: updated,
-            revoked,
+            revoked: revoked.is_ok(),
+            cause: revoked.err().map(|error| error.code()),
         })
     }
 
@@ -759,7 +763,7 @@ impl Inner {
     }
 
     /// Gives up a grant that will not be used. Google revokes all tokens of a
-    /// user and client together, so a connected account that may share the grant
+    /// user and project together, so a connected account that may share the grant
     /// keeps it. `None`: address unknown.
     fn discard_grant(&self, credential: &Credential, account: Option<&str>) -> Discarded {
         let owner = self.engine.owner_access();
@@ -771,7 +775,7 @@ impl Inner {
             .filter(|a| a.provider == GMAIL_PROVIDER && a.state == "connected")
             .filter(|a| account.is_none_or(|id| id == a.id))
             .any(|a| match self.load_credential(&a.id) {
-                Ok(Some(saved)) => saved.client_id == credential.client_id,
+                Ok(Some(saved)) => same_project(&saved.client_id, &credential.client_id),
                 Ok(None) => false,
                 Err(_) => true,
             });
@@ -986,6 +990,16 @@ fn sample_provider(account: &str, stop: Arc<AtomicBool>) -> Box<dyn MailProvider
         inner: Box::new(SyntheticProvider::csv(account)),
         stop,
     })
+}
+
+/// Google client ids start with the project number.
+fn same_project(one: &str, other: &str) -> bool {
+    let project = |id: &str| {
+        id.split_once('-')
+            .map(|(number, _)| number.to_string())
+            .filter(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+    };
+    one == other || project(one).is_some_and(|number| project(other) == Some(number))
 }
 
 /// What a worker does after one round.

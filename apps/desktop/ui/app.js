@@ -40,6 +40,11 @@ const errors = {
   malformed: 'Google ha enviado una respuesta no válida.',
   'api-disabled': 'Activa la API de Gmail en tu proyecto de Google, espera unos minutos e inténtalo de nuevo.'
 }
+const accepted = 'Google ha aceptado retirar el permiso, aunque puede tardar unos minutos en aplicarlo.'
+const reasons = {
+  interrupted: 'No ha respondido a tiempo.', unreadable: 'No se ha podido leer el acceso guardado.',
+  'invalid-client': 'Ya no reconoce el archivo de acceso.', malformed: 'Ha dado una respuesta inesperada.'
+}
 const stillLive = 'Google no ha confirmado la retirada del permiso. Quítalo en los permisos de tu cuenta de Google.'
 /** Question asked before each command that cannot be undone. */
 const questions = {
@@ -163,10 +168,10 @@ async function run(command, account, target) {
   const args = { ...(account && { account }), ...(target && { page: target }), ...(command === 'start' && { request: crypto.randomUUID() }) }
   const result = await invoke(command, args)
   if (command === 'add_gmail' && result) { guideOpen = false; say('Cuenta conectada. El inventario ha empezado.') }
-  if (command === 'disconnect') say(result.revoked ? 'Cuenta desconectada y permiso retirado en Google.' : 'Cuenta desconectada. ' + stillLive, !result.revoked)
+  if (command === 'disconnect') say('Cuenta desconectada. ' + (result.revoked ? accepted : [stillLive, reasons[result.cause]].filter(Boolean).join(' ')), true)
   if (command === 'delete_data') {
-    say(result ? 'Cuenta borrada y permiso retirado en Google.' : result === false ? 'Cuenta borrada. ' + stillLive
-      : 'Cuenta borrada. Si no lo has hecho ya, revisa los permisos de tu cuenta de Google.', !result)
+    say(result ? 'Cuenta borrada. ' + accepted : result === false ? 'Cuenta borrada. ' + stillLive
+      : 'Cuenta borrada. Si no lo has hecho ya, revisa los permisos de tu cuenta de Google.', true)
   }
 }
 

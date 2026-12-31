@@ -37,7 +37,7 @@ Un proyecto creado en modo personal no puede convertirse en uno externo.
 
 ## Retirar el acceso
 
-Desconecta la cuenta en MailHerd y elimina el permiso en [tu cuenta de Google](https://myaccount.google.com/connections). Los informes ya guardados quedan en tu equipo, en la carpeta de tu usuario. MailHerd solo los muestra en tu sesión, pero no están cifrados. Podría leerlos otro programa de tu misma sesión o alguien que use el equipo desbloqueado. Bórralos desde MailHerd si no los necesitas, sobre todo en un equipo compartido.
+Desconecta la cuenta en MailHerd. MailHerd pide a Google que retire el permiso, pero puede tardar en aplicarse. Compruébalo en [tu cuenta de Google](https://myaccount.google.com/connections) y elimínalo si sigue ahí. Los informes ya guardados quedan en tu equipo, en la carpeta de tu usuario. MailHerd solo los muestra en tu sesión, pero no están cifrados. Podría leerlos otro programa de tu misma sesión o alguien que use el equipo desbloqueado. Bórralos desde MailHerd si no los necesitas, sobre todo en un equipo compartido.
 
 ## Qué falta comprobar
 
