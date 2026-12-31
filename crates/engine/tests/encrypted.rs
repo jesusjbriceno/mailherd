@@ -62,6 +62,14 @@ fn collect_hits(dir: &Path, needles: &[&str], hits: &mut Vec<String>) {
             collect_hits(&path, needles, hits);
             continue;
         }
+        // Windows forbids reading the file that holds the store lock.
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "lock")
+        {
+            assert_eq!(entry.metadata().expect("lock metadata").len(), 0);
+            continue;
+        }
         let bytes = fs::read(&path).expect("read file");
         for needle in needles {
             if bytes

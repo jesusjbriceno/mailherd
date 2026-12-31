@@ -215,34 +215,42 @@ fn fatal(app: &AppHandle) {
         });
 }
 
+const START_AGAIN: &str = "Empezar de nuevo";
+
 fn report_open_error(app: &AppHandle, error: ServiceError) {
     if error.offers_database_reset() {
         let message = "La clave guardada en este equipo no abre los inventarios. No se ha modificado nada. ¿Quieres empezar de nuevo?\n\nSe borrarán los inventarios y los accesos guardados. Tu correo no cambia y podrás volver a leerlo. Después, revisa también los permisos de MailHerd en tu cuenta de Google.";
-        let app_handle = app.clone();
-        app.dialog()
-            .message(message)
-            .title("MailHerd")
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                "Empezar de nuevo".into(),
-                "Cerrar".into(),
-            ))
-            .show(move |again| {
-                if !again {
-                    app_handle.exit(0);
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            // The first button is the default one, so Enter keeps everything.
+            let answer = rfd::AsyncMessageDialog::new()
+                .set_title("MailHerd")
+                .set_description(message)
+                .set_level(rfd::MessageLevel::Warning)
+                .set_buttons(rfd::MessageButtons::OkCancelCustom(
+                    "Cerrar".into(),
+                    START_AGAIN.into(),
+                ))
+                .show();
+            std::thread::spawn(move || {
+                // Only that button deletes: dismissing the dialog answers Cancel.
+                if tauri::async_runtime::block_on(answer)
+                    != rfd::MessageDialogResult::Custom(START_AGAIN.into())
+                {
+                    handle.exit(0);
                     return;
                 }
-                let data = match app_handle.path().app_local_data_dir() {
-                    Ok(data) => data,
-                    Err(_) => {
-                        fatal(&app_handle);
-                        return;
-                    }
-                };
-                match reset_data(&data).and_then(|()| open_service(&data)) {
-                    Ok(service) => finish_service(&app_handle, service),
-                    Err(_) => fatal(&app_handle),
+                let opened = handle
+                    .path()
+                    .app_local_data_dir()
+                    .map_err(|_| ServiceError::Storage)
+                    .and_then(|data| reset_data(&data).and_then(|()| open_service(&data)));
+                match opened {
+                    Ok(service) => finish_service(&handle, service),
+                    Err(_) => fatal(&handle),
                 }
             });
+        });
     } else {
         let message = if error == ServiceError::DatabaseKeyTemporary {
             "No se ha podido leer la clave del inventario ahora mismo. No se ha borrado nada. Cierra MailHerd y vuelve a abrirlo para intentarlo de nuevo."

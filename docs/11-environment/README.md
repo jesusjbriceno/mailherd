@@ -37,7 +37,7 @@ El [verificador](../../tools/verify.mjs) considera archivos seguidos y nuevos si
 
 ## Motor y aplicación de escritorio
 
-El [motor](../../crates/engine/src/lib.rs) y la [aplicación](../../apps/desktop/src/main.rs) son la base de la decisión [ADR 0003](../adr/0003-aplicacion-de-escritorio.md). Todavía no hay una versión publicada. Hacen falta Rust estable, un compilador de C, Perl y make para compilar SQLCipher y OpenSSL. El inventario cifrado todavía no se ha ejecutado en Windows.
+El [motor](../../crates/engine/src/lib.rs) y la [aplicación](../../apps/desktop/src/main.rs) son la base de la decisión [ADR 0003](../adr/0003-aplicacion-de-escritorio.md). Todavía no hay una versión publicada. Hacen falta Rust estable, un compilador de C, Perl y make para compilar SQLCipher y OpenSSL.
 
 | Comando | Efecto |
 | --- | --- |
