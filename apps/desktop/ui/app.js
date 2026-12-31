@@ -92,7 +92,7 @@ const imapErrors = {
   'use-gmail': 'Las cuentas de Gmail tienen su propia conexión. Usa Añadir cuenta de Gmail.',
   'use-outlook': 'Las cuentas de Outlook tendrán su propia conexión más adelante. Todavía no se pueden conectar.'
 }
-const outlookKept = ' El permiso queda en tu cuenta de Microsoft. Quítalo allí si no vas a usarlo.'
+const outlookKept = ' El permiso puede quedar en tu cuenta de Microsoft. Quítalo allí si no vas a usarlo.'
 const outlookErrors = {
   ...commonErrors,
   unsupported: 'Esta versión solo puede conectar cuentas de Outlook en Windows.',

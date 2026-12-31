@@ -48,7 +48,7 @@ El acceso guardado y los inventarios quedan protegidos en la carpeta de tu usuar
 | Han pasado cinco minutos sin terminar. | Pulsa otra vez el botón. |
 | El acceso ha caducado. | Pulsa **Conectar de nuevo**. Ocurre si quitas el permiso, si cambia la seguridad de tu cuenta o si pasan unos 90 días sin usar MailHerd. |
 | Microsoft ha pedido esperar. | No hagas nada. MailHerd sigue solo. |
-| No se ha conectado y el permiso queda en tu cuenta. | Quítalo en la página de permisos de Microsoft si no vas a usarlo. |
+| No se ha conectado y el permiso puede quedar en tu cuenta. | Quítalo en la página de permisos de Microsoft si no vas a usarlo. |
 
 ## Qué falta comprobar
 
