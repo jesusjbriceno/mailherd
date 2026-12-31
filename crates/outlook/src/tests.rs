@@ -3332,3 +3332,80 @@ fn a_delta_page_without_any_link_is_not_a_finished_folder() {
         ProviderError::Malformed
     );
 }
+
+#[test]
+fn an_empty_folder_leaves_a_cursor_so_a_failure_does_not_repeat_it() {
+    let server = TestServer::start();
+    server.enqueue(discovery_responses(&[
+        folder_json("f1", 0, false),
+        folder_json("f2", 0, false),
+    ]));
+    server.enqueue([
+        delta_response(&[], None, None),
+        Response::new(503),
+        delta_response(
+            &[delta_entry("m1", None, None, None, Some(true))],
+            None,
+            None,
+        ),
+    ]);
+    let mut provider = provider_at(&server, FakeTokens::new(ACCESS));
+    let first = provider.list_page(None, 5).expect("empty folder");
+    assert!(first.ids.is_empty());
+    let cursor = first.next.expect("position after the empty folder");
+    assert!(provider.list_page(Some(&cursor), 5).is_err());
+    let last = provider.list_page(Some(&cursor), 5).expect("retry");
+    assert_eq!(last.ids, ["m1"]);
+    assert_eq!(last.next, None);
+    let visits = |id: &str| {
+        let path = format!("/v1.0/me/mailFolders/{id}/messages/delta");
+        server.requests().iter().filter(|r| r.path == path).count()
+    };
+    assert_eq!((visits("f1"), visits("f2")), (1, 2));
+}
+
+#[test]
+fn folders_on_later_pages_are_read_too() {
+    let server = TestServer::start();
+    let origin = format!("http://{}/v1.0/me/mailFolders", server.addr);
+    let page = |folders: &[Value], next: Option<String>| {
+        let mut body = json!({"value": folders});
+        if let Some(next) = next {
+            body["@odata.nextLink"] = json!(next);
+        }
+        Response::json(200, body.to_string())
+    };
+    server.enqueue(WELL_KNOWN.iter().map(|_| Response::new(404)));
+    server.enqueue([
+        page(
+            &[folder_json("a", 0, false)],
+            Some(format!("{origin}?$skip=1")),
+        ),
+        page(&[folder_json("b", 2, false)], None),
+        page(
+            &[folder_json("c", 0, false)],
+            Some(format!("{origin}('b')/childFolders?$skip=1")),
+        ),
+        page(&[folder_json("d", 0, false)], None),
+    ]);
+    server.enqueue(["a", "b", "c", "d"].map(|folder| {
+        let id = format!("m-{folder}");
+        delta_response(
+            &[delta_entry(&id, None, None, None, Some(true))],
+            None,
+            None,
+        )
+    }));
+    let mut provider = provider_at(&server, FakeTokens::new(ACCESS));
+    let mut ids = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = provider.list_page(cursor.as_deref(), 5).expect("page");
+        ids.extend(page.ids);
+        cursor = page.next;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(ids, ["m-a", "m-b", "m-c", "m-d"]);
+}

@@ -451,22 +451,18 @@ impl OutlookProvider {
                     next: Some(cursor),
                 });
             }
-            if !parsed.ids.is_empty() {
-                let has_next = self.next_folder_after(Some(&folder_id))?.is_some();
-                let next = if has_next {
-                    Some(encode_cursor(&CursorData {
-                        folder_id,
-                        continuation: None,
-                    }))
-                } else {
-                    None
-                };
-                return Ok(Page {
-                    ids: parsed.ids,
-                    next,
-                });
-            }
-            after = Some(folder_id);
+            // Also after an empty folder: the saved position means that a
+            // failure further on does not read it again.
+            let next = self.next_folder_after(Some(&folder_id))?.map(|_| {
+                encode_cursor(&CursorData {
+                    folder_id,
+                    continuation: None,
+                })
+            });
+            return Ok(Page {
+                ids: parsed.ids,
+                next,
+            });
         }
     }
 
