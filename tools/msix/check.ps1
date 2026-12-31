@@ -82,15 +82,15 @@ $step = 'sign and install'
 try {
     $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=MailHerd Test' -CertStoreLocation Cert:\CurrentUser\My
     $cer = Join-Path $env:RUNNER_TEMP 'mailherd-test.cer'
-    Export-Certificate $cert -FilePath $cer | Out-Null
-    Import-Certificate $cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+    Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+    Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
     $signed = Join-Path $env:RUNNER_TEMP 'mailherd-signed.msix'
     Copy-Item $Package $signed -Force
     $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" | Select-Object -Last 1
     & $signtool.FullName sign /fd SHA256 /sha1 $cert.Thumbprint $signed
     if ($LASTEXITCODE -ne 0) { throw 'signtool failed' }
-    Add-AppxPackage $signed
-    $app = Get-AppxPackage UniversoInvisible.MailHerd.Test
+    Add-AppxPackage -Path $signed
+    $app = Get-AppxPackage -Name UniversoInvisible.MailHerd.Test
     $family = $app.PackageFamilyName
     Write-Output "installed $($app.Version)"
 
@@ -144,9 +144,9 @@ try {
     Quit-App
 
     $step = 'remove'
-    Remove-AppxPackage $app.PackageFullName
+    Remove-AppxPackage -Package $app.PackageFullName
     Start-Sleep -Seconds 3
-    if (Get-AppxPackage UniversoInvisible.MailHerd.Test) { throw 'still installed' }
+    if (Get-AppxPackage -Name UniversoInvisible.MailHerd.Test) { throw 'still installed' }
     Write-Output "removed; data left behind: $(Test-Path $data)"
     Write-Output 'PASS'
 } catch {
