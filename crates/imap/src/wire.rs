@@ -298,13 +298,16 @@ impl Session {
         };
         let overall_deadline = Instant::now() + handshake_timeout;
         let mut tcp = None;
-        for address in addresses {
+        let total = addresses.len();
+        for (tried, address) in addresses.into_iter().enumerate() {
             let now = Instant::now();
             if now >= overall_deadline {
                 return Err(WireError::Unreachable);
             }
             let remaining = overall_deadline.saturating_duration_since(now);
-            let attempt_timeout = connect_timeout.min(remaining);
+            // Silent addresses must leave time for the ones after them.
+            let share = remaining / u32::try_from(total - tried).unwrap_or(u32::MAX);
+            let attempt_timeout = connect_timeout.min(share);
             if let Ok(stream) = TcpStream::connect_timeout(&address, attempt_timeout) {
                 tcp = Some(stream);
                 break;
