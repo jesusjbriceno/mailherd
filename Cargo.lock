@@ -1991,6 +1991,7 @@ version = "0.1.0"
 dependencies = [
  "mailherd-engine",
  "mailherd-gmail",
+ "mailherd-imap",
  "mailherd-vault",
  "rusqlite",
  "serde",

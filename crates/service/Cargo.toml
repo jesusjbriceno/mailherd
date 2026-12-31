@@ -8,6 +8,7 @@ description = "Headless MailHerd service: accounts, protected credentials and wo
 [dependencies]
 mailherd-engine = { path = "../engine" }
 mailherd-gmail = { path = "../gmail" }
+mailherd-imap = { path = "../imap" }
 mailherd-vault = { path = "../vault" }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
