@@ -280,6 +280,7 @@ pub trait ImapConnector: Send + Sync {
 
 struct PendingAuth {
     cancel: Arc<AtomicBool>,
+    provider: &'static str,
 }
 
 struct WorkerHandle {
@@ -464,6 +465,7 @@ impl Service {
             }
             *pending = Some(PendingAuth {
                 cancel: cancel.clone(),
+                provider: GMAIL_PROVIDER,
             });
         }
         let _guard = PendingGuard {
@@ -590,6 +592,7 @@ impl Service {
             }
             *pending = Some(PendingAuth {
                 cancel: cancel.clone(),
+                provider: IMAP_PROVIDER,
             });
         }
         let _guard = PendingGuard {
@@ -747,8 +750,16 @@ impl Service {
 
     /// True while the user is authorising an account in the browser.
     pub fn authorizing(&self) -> bool {
+        self.authorizing_provider().is_some()
+    }
+
+    /// Provider of the connection in progress, if any.
+    pub fn authorizing_provider(&self) -> Option<&'static str> {
         let pending = self.inner.pending.lock();
-        pending.unwrap_or_else(|e| e.into_inner()).is_some()
+        pending
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|pending| pending.provider)
     }
 
     pub fn cancel_authorization(&self) -> Result<(), ServiceError> {

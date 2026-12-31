@@ -15,7 +15,7 @@ Los nombres describen operaciones lógicas. No fijan rutas HTTP, clases, seriali
 | Cancelar | Referencia de trabajo | Estado terminal. Repetir la cancelación no repite efectos. La próxima solicitud nueva obtiene otro trabajo. |
 | Desconectar | Cuenta y generación esperada | Estado local y situación de la revocación remota. Una petición antigua no puede desconectar una vinculación posterior. |
 
-Cada petición comprueba actor, operación y cuenta, también cuando recupera un resultado previo. El rechazo no revela si existe un trabajo de otra cuenta. El servicio no acepta como entrada del cliente credenciales del conector, direcciones de continuación ni el siguiente cursor.
+Cada petición comprueba actor, operación y cuenta, también cuando recupera un resultado previo. El rechazo no revela si existe un trabajo de otra cuenta. El servicio no acepta como entrada del cliente credenciales de Gmail, direcciones de continuación ni el siguiente cursor. La contraseña de IMAP se recibe una vez desde la ventana y se guarda solo en el almacén protegido.
 
 ## Contratos de salida
 

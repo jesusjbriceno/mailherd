@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-add-imap"
+description = "Enables the add_imap command without any pre-configured scope."
+commands.allow = ["add_imap"]
+
+[[permission]]
+identifier = "deny-add-imap"
+description = "Denies the add_imap command without any pre-configured scope."
+commands.deny = ["add_imap"]

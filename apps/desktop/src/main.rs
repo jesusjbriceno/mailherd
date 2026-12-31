@@ -4,8 +4,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use mailherd_service::{
-    BrowserOpener, DisconnectResult, OverviewItem, Service, ServiceError, SystemBrowser,
-    open_service, reset_data,
+    BrowserOpener, DisconnectResult, ImapRequest, OverviewItem, Secret, Service, ServiceError,
+    SystemBrowser, open_service, reset_data,
 };
 use serde::Serialize;
 use std::fs::File;
@@ -35,9 +35,11 @@ const PAGES: [(&str, &str); 3] = [
 ];
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Overview {
     items: Vec<OverviewItem>,
     authorizing: bool,
+    authorizing_provider: Option<&'static str>,
 }
 
 #[tauri::command(async)]
@@ -45,6 +47,7 @@ fn overview(service: State<'_, Service>) -> Result<Overview, ServiceError> {
     Ok(Overview {
         items: service.overview()?,
         authorizing: service.authorizing(),
+        authorizing_provider: service.authorizing_provider(),
     })
 }
 
@@ -90,6 +93,24 @@ fn add_gmail(
     // The browser is in front, or the window was closed meanwhile.
     show(&app);
     added.map(|_| true)
+}
+
+#[tauri::command(async)]
+fn add_imap(
+    service: State<'_, Service>,
+    address: String,
+    host: String,
+    username: Option<String>,
+    password: String,
+    account: Option<String>,
+) -> Result<(), ServiceError> {
+    let request = ImapRequest {
+        address,
+        host,
+        username: username.filter(|value| !value.is_empty()),
+        password: Secret::new(password),
+    };
+    service.add_imap(request, account.as_deref()).map(|_| ())
 }
 
 #[tauri::command(async)]
@@ -285,6 +306,7 @@ fn main() {
             setup_sample,
             remove_samples,
             add_gmail,
+            add_imap,
             cancel_gmail,
             open_page,
             start,

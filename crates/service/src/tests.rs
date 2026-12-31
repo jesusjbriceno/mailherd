@@ -2635,6 +2635,60 @@ fn imap_and_gmail_share_one_pending_slot() {
 }
 
 #[test]
+fn authorizing_provider_tells_gmail_from_imap_and_is_none_otherwise() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    let browser = FakeBrowser::new();
+    let service = Arc::new(service_with_imap(engine, &dir, &connector, &imap, &browser));
+    assert_eq!(service.authorizing_provider(), None);
+
+    let (started_tx, started_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    imap.hold_check(Some(started_tx), go_rx);
+    let adding = {
+        let service = service.clone();
+        thread::spawn(move || {
+            service.add_imap(
+                imap_request("owner@example.org", "mail.example.org", None, "pw"),
+                None,
+            )
+        })
+    };
+    started_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("imap check started");
+    assert!(service.authorizing());
+    assert_eq!(service.authorizing_provider(), Some(IMAP_PROVIDER));
+    service.cancel_authorization().expect("cancel");
+    go_tx.send(()).expect("release check");
+    assert_eq!(
+        adding.join().expect("thread").unwrap_err(),
+        ServiceError::Cancelled
+    );
+    assert_eq!(service.authorizing_provider(), None);
+
+    let (auth_started_tx, auth_started_rx) = mpsc::channel();
+    connector.set_auth_mode(AuthMode::WaitCancel, Some(auth_started_tx));
+    let adding_gmail = {
+        let service = service.clone();
+        thread::spawn(move || service.add_gmail(b"gmail@example.com", None))
+    };
+    auth_started_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("gmail authorization started");
+    assert!(service.authorizing());
+    assert_eq!(service.authorizing_provider(), Some(GMAIL_PROVIDER));
+    service.cancel_authorization().expect("cancel");
+    assert_eq!(
+        adding_gmail.join().expect("thread").unwrap_err(),
+        ServiceError::Cancelled
+    );
+    assert_eq!(service.authorizing_provider(), None);
+}
+
+#[test]
 fn cancelling_a_running_imap_check_discards_it_without_saving_anything() {
     let dir = TempDir::new();
     let engine = Engine::open(dir.db_path()).expect("engine");
@@ -2783,6 +2837,43 @@ fn imap_add_checks_saves_credential_and_starts_inventory() {
     assert_eq!(used[0].host, "mail.example.org");
     assert_eq!(used[0].username, "owner@example.org");
     assert_eq!(used[0].password, "pw");
+}
+
+#[test]
+fn imap_engine_failure_after_saving_password_on_new_account_leaves_no_credential_file() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    let browser = FakeBrowser::new();
+    let service = service_with_imap(engine, &dir, &connector, &imap, &browser);
+    let id = "imap:mail.example.org:owner@example.org";
+    let conn = rusqlite::Connection::open(dir.db_path()).expect("sqlite");
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER fail_imap_account BEFORE INSERT ON accounts
+         WHEN NEW.id = '{id}'
+         BEGIN SELECT RAISE(ABORT, 'boom'); END;"
+    ))
+    .expect("trigger");
+    drop(conn);
+    let error = service
+        .add_imap(
+            imap_request("owner@example.org", "mail.example.org", None, "pw"),
+            None,
+        )
+        .expect_err("engine failure after saving");
+    assert_eq!(error, ServiceError::Storage);
+    assert_eq!(imap.check_calls(), 1);
+    assert!(service.overview().expect("overview").is_empty());
+    assert!(vault_at(dir.path()).load_imap(id).expect("load").is_none());
+    assert_eq!(
+        fs::read_dir(dir.vault_dir())
+            .map(|entries| entries.count())
+            .unwrap_or(0),
+        0,
+        "no credential file left"
+    );
+    assert!(imap.provider_credentials().is_empty());
 }
 
 #[test]

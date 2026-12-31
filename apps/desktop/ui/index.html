@@ -23,5 +23,37 @@
       <div class="row"><button class="btn" value="" autofocus>Volver</button><button class="btn primary" value="yes"></button></div>
     </form>
   </dialog>
+  <dialog id="imap" class="card pad" aria-labelledby="imap-title" aria-describedby="imap-warning">
+    <form id="imap-form" method="dialog" novalidate>
+      <h2 id="imap-title">Añadir cuenta IMAP</h2>
+      <p id="imap-warning">MailHerd solo lee, pero una contraseña IMAP permite entrar en todo el buzón. Crea una contraseña de aplicación en tu proveedor y úsala solo aquí. Se guarda protegida en este equipo.</p>
+      <p>La conexión siempre va cifrada por el puerto 993.</p>
+      <div class="field">
+        <label for="imap-address">Dirección de correo</label>
+        <input id="imap-address" name="address" type="email" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="imap-host">Servidor IMAP</label>
+        <input id="imap-host" name="host" type="text" placeholder="imap.example.org" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="field">
+        <label for="imap-password">Contraseña de aplicación</label>
+        <input id="imap-password" name="password" type="password" autocomplete="off">
+      </div>
+      <details>
+        <summary>Opciones</summary>
+        <div class="field">
+          <label for="imap-username">Nombre de usuario, si es distinto</label>
+          <input id="imap-username" name="username" type="text" autocomplete="off" spellcheck="false">
+        </div>
+      </details>
+      <p id="imap-error" class="error" role="alert"></p>
+      <p id="imap-waiting" hidden>Comprobando la conexión…</p>
+      <div class="row">
+        <button type="submit" class="btn primary" id="imap-submit">Conectar</button>
+        <button type="button" class="btn" id="imap-cancel">Cancelar</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

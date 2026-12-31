@@ -26,17 +26,18 @@ Cleaning up years of mail usually means giving a third-party service access to e
 | Inventory by account: messages, threads, read and unread, estimated size and main senders | Available |
 | Sample accounts with fictitious data, to try the app without connecting anything | Available |
 | Gmail, read-only, with separate access for each account | Available on Windows. Tested with one real account of 855 messages. Several real accounts at once and large mailboxes still need testing |
+| IMAP, read-only, with an application password | Available on Windows. Tested only with a simulated server; no real account yet |
 | Pause, close or lose power, then resume | Available |
 | Encrypted inventories and protected credentials | Available on Windows |
-| IMAP and Outlook | Planned. IMAP comes first |
+| Outlook | Planned |
 | Rules, reversible cleanup and agents | Planned. Only local simulations with synthetic data exist |
 | macOS and Linux | Planned. The engine is tested there, but real accounts cannot be connected yet |
 
 ## Privacy by design
 
 - MailHerd asks Google only for `gmail.metadata`. It cannot read message bodies or change your mail, and it does not request subjects.
-- The inventory is stored on your computer, encrypted with SQLCipher. Windows protects the key and the Gmail credentials for your user account.
-- You create your own Google access, so it does not pass through a shared MailHerd service. The [Gmail guide (Spanish)](docs/13-gmail/README.md) explains each step.
+- The inventory is stored on your computer, encrypted with SQLCipher. Windows protects the key, the Gmail credentials and the IMAP password for your user account.
+- You create your own Google access, so it does not pass through a shared MailHerd service. The [Gmail guide (Spanish)](docs/13-gmail/README.md) explains each step. The [IMAP guide (Spanish)](docs/14-imap/README.md) explains how to add an IMAP account with an application password. An IMAP password opens the whole mailbox even though MailHerd only reads it, so use an application password that you can cancel.
 - This does not protect you from malware already running as your user. The [threat model (Spanish)](docs/04-security/amenazas.md) describes the limits. There has been no independent security audit.
 
 ## Build and test
@@ -68,6 +69,7 @@ The documentation checks and design labs need Node.js 24.24.0 and no packages. R
 | [apps/desktop](apps/desktop/src/main.rs) | Tauri app and its window |
 | [crates/service](crates/service/src/lib.rs) | Accounts, permissions and one worker per account |
 | [crates/gmail](crates/gmail/src/lib.rs) | Read-only Gmail connector and authorization |
+| [crates/imap](crates/imap/src/lib.rs) | Read-only IMAP connector, tested with a simulated server |
 | [crates/engine](crates/engine/src/lib.rs) | Resumable inventory on SQLite |
 | [crates/vault](crates/vault/src/lib.rs) | Credentials protected by the operating system |
 | [tools/bench](docs/12-poc/README.md) | Synthetic labs used to design inventory, rules and agents |
