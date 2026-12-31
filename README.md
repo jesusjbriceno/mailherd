@@ -9,7 +9,7 @@
 
 MailHerd is an open-source desktop app for understanding and organizing several inboxes from your own computer while you keep your preferred mail client. It has no MailHerd server and works without an AI service.
 
-[Español](README.es.md) · [Documentation](docs/README.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+[Español](README.es.md) · [Documentation](docs/README.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Privacy](PRIVACY.md#mailherd-privacy-policy)
 
 ![MailHerd on Windows with the inventory of two of its four fictitious sample accounts](docs/assets/inventario.png)
 

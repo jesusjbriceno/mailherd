@@ -9,7 +9,7 @@
 
 MailHerd es una aplicación de escritorio de software libre para entender y organizar varios buzones desde tu equipo mientras sigues usando tu cliente de correo habitual. No tiene un servidor propio y funciona sin servicios de IA.
 
-[English](README.md) · [Documentación](docs/README.md) · [Hoja de ruta](ROADMAP.md) · [Cambios](CHANGELOG.md) · [Contribuir](CONTRIBUTING.md) · [Seguridad](SECURITY.md)
+[English](README.md) · [Documentación](docs/README.md) · [Hoja de ruta](ROADMAP.md) · [Cambios](CHANGELOG.md) · [Contribuir](CONTRIBUTING.md) · [Seguridad](SECURITY.md) · [Privacidad](PRIVACY.md)
 
 ![MailHerd en Windows con el inventario de dos de sus cuatro cuentas de ejemplo inventadas](docs/assets/inventario.png)
 

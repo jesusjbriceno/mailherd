@@ -18,6 +18,7 @@ Este archivo recoge los cambios de MailHerd. Sigue el formato de [Keep a Changel
 - Prototipo de interfaz en el navegador para revisar el inventario y las simulaciones.
 - Documentación de producto, seguridad, arquitectura y entorno, y guías para conectar cuentas de Gmail e IMAP.
 - Verificación local e integración continua en Linux, Windows y macOS.
+- Paquete MSIX para Microsoft Store, en preparación, y [política de privacidad](PRIVACY.md).
 
 ### Seguridad
 
