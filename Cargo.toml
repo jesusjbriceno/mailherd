@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/engine", "crates/gmail", "crates/imap", "crates/oauth", "crates/vault", "crates/service", "apps/desktop"]
+members = ["crates/engine", "crates/gmail", "crates/imap", "crates/oauth", "crates/outlook", "crates/vault", "crates/service", "apps/desktop"]
 # The desktop app needs a WebView toolkit, so it is built on request.
-default-members = ["crates/engine", "crates/gmail", "crates/imap", "crates/oauth", "crates/vault", "crates/service"]
+default-members = ["crates/engine", "crates/gmail", "crates/imap", "crates/oauth", "crates/outlook", "crates/vault", "crates/service"]
 
 [workspace.package]
 edition = "2024"
