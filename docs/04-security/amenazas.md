@@ -1,6 +1,6 @@
 # MH-P06 · Modelo de amenazas de MailHerd
 
-Evaluación de diseño del 29 de diciembre de 2026. Los controles son propuestas pendientes de implementación y de [ensayos con simuladores](pruebas.md). Este documento no certifica una instalación. Para comunicar una vulnerabilidad sigue [SECURITY.md](../../SECURITY.md).
+Evaluación de diseño del 29 de diciembre de 2026. Algunos controles ya están implementados con pruebas automatizadas, como [SECURITY.md](../../SECURITY.md) indica; el resto sigue pendiente de implementación y de [ensayos con simuladores](pruebas.md). No hay una auditoría de seguridad independiente. Este documento no certifica una instalación. Para comunicar una vulnerabilidad sigue [SECURITY.md](../../SECURITY.md).
 
 ## Alcance y criterio de riesgo
 
@@ -41,6 +41,8 @@ Cada identificador remite al mismo identificador en el [plan de pruebas](pruebas
 | T10 | Escrituras | Crítico | Una regla antigua actúa sobre correo protegido o sobre todo un hilo. Revalidar autorización, versión de regla, protección y alcance exacto justo antes de ejecutar. Cancelar ante incertidumbre. |
 | T11 | Agentes y avisos | Crítico | Un mensaje, modelo o aviso externo dirige una operación. Separar datos e instrucciones. Limitar herramientas por actor, cuenta y acción. Autenticar avisos y deduplicarlos. Solo pueden solicitar conciliación. |
 | T12 | Construcción | Crítico | Una dependencia o contribución obtiene secretos o altera artefactos. Aislar cambios no confiables, limitar permisos de automatización, fijar dependencias verificables y comprobar procedencia antes de publicar. |
+| T13 | Escritorio | Alto | Otro programa de la misma sesión o alguien con el equipo desbloqueado lee datos o credenciales. Cifrar las credenciales y el inventario con el almacén del sistema y separar la carpeta de datos por usuario. El cifrado de Windows no protege frente a programas del mismo usuario. Ofrecer un bloqueo opcional y declarar ese límite. |
+| T14 | Interfaz integrada | Crítico | Un texto del correo o un recurso externo ejecuta órdenes desde la ventana. Cargar solo recursos incluidos, bloquear navegación y red, y permitir una lista cerrada de operaciones sin rutas, credenciales ni cursores. |
 
 ## Decisiones que debe respetar un prototipo
 
@@ -49,6 +51,7 @@ Cada identificador remite al mismo identificador en el [plan de pruebas](pruebas
 - Para Gmail, proponer únicamente `gmail.metadata` como permiso de correo. Para Graph, `Mail.ReadBasic` delegado. Separar los permisos de identidad que necesite el flujo y justificar cada uno. Si se recibe una concesión más amplia de la prevista, detener la activación y pedir revisión. Una dirección escrita por el usuario no acredita titularidad.
 - Reutilizar un enlace opaco de Graph sin reconstruirlo únicamente tras validar la nube configurada, el recurso esperado y su vínculo local con la cuenta. Un token de página Gmail se envía al destino fijo del conector. Nunca aceptar del correo un servidor IMAP. Un servidor privado requiere configuración expresa del operador y validación TLS, también tras resolver su nombre.
 - En IMAP comprobar la apertura en solo lectura y usar operaciones de consulta permitidas incluso si la credencial autoriza más. El UID solo tiene sentido en su carpeta y con su UIDVALIDITY. Una reconexión no hereda automáticamente el cursor anterior.
+- La aplicación de escritorio no abre puertos. El retorno de Google es la única excepción prevista. Usa la dirección local del equipo, un puerto temporal, un solo uso y un plazo breve.
 - Si hay panel web, usar sesiones con caducidad e invalidación al cerrar sesión. Para cookies, aplicar Secure, HttpOnly y SameSite compatible con el retorno OAuth. Proteger cambios frente a peticiones cruzadas y evitar efectos de negocio en consultas GET. No confiar solo en que la interfaz escucha en una red privada.
 
 ### Datos y custodia
@@ -62,6 +65,8 @@ Cada identificador remite al mismo identificador en el [plan de pruebas](pruebas
 | Diagnóstico y auditoría | Registrar fase, resultado, referencia interna, actor y causa categorizada. Restringir acceso y cambios. Separar la evidencia mínima de reversión del diagnóstico. | Aplicar caducidad documentada. Excluir cuerpos, asuntos, direcciones, tokens, enlaces de continuación y respuestas íntegras. |
 
 Proteger almacenamiento persistente, temporales sensibles y copias mediante mecanismos mantenidos y cifrado autenticado cuando corresponda. Separar el acceso a claves del acceso a datos. Probar rotación y recuperación de claves sin incluirlas en el mismo respaldo. No incluir credenciales reutilizables en las copias del inventario. La elección del almacén, la retención y el coste de restauración quedan para evaluación.
+
+El inventario guardado se cifra con SQLCipher, incluidos el archivo principal, el WAL y los datos temporales. La clave aleatoria de 32 bytes se guarda en un archivo protegido por el almacén del sistema (DPAPI en Windows, usuario actual). Protege una copia de la carpeta de datos, un respaldo o el disco frente a otro usuario de Windows o a alguien sin la sesión iniciada. No protege frente a un programa que ya se ejecute como ese usuario en su sesión, que puede usar la misma clave, y no sustituye la revocación del permiso en Google. Al convertir un inventario anterior, el archivo sin cifrar se sustituye, pero no se sobrescribe: sus restos podrían recuperarse del espacio libre del disco. En sistemas sin protector del sistema, MailHerd usa una base sin cifrar porque no permite conectar cuentas de Gmail. Las licencias de las dependencias (SQLCipher de estilo BSD y OpenSSL Apache-2.0) constan en el [ADR 0003](../adr/0003-aplicacion-de-escritorio.md).
 
 ### Incidentes y recuperación
 

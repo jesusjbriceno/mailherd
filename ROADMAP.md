@@ -19,17 +19,25 @@ Las versiones son objetivos de planificación. No se ha publicado una versión f
 | MH-P12 | [Contrato de agentes](docs/10-agents/contrato.md) | Simulación local |
 | MH-P13 | [Entorno reproducible](docs/11-environment/README.md) | Verificación local |
 | MH-P14 | [Especificación ejecutable del inventario](docs/12-poc/README.md) | Simulación local |
+| MH-P15 | Revisión independiente de MH-P00 a MH-P14 | Completada |
+| MH-P16 | [Aplicación de escritorio](docs/adr/0003-aplicacion-de-escritorio.md) y [acceso a Gmail](docs/13-gmail/README.md) | Decisión condicionada y borrador |
+| MH-P17 | [Motor en Rust](crates/engine/src/lib.rs) y [prototipo de escritorio](apps/desktop/src/main.rs) | Recuperación, actualización y desinstalación probadas en Windows. Falta la firma |
+| MH-P18 | [Conexión con Gmail de solo lectura](crates/service/src/lib.rs) y sus pantallas | Una cuenta real conecta, lee sus mensajes y se desconecta. Falta probar varias cuentas y un buzón grande |
+| MH-P19 | Conexión IMAP de solo lectura | Siguiente paquete |
 
 ## Próxima tarea
 
-Contrastar el primer prototipo de backend con [MH-P14](docs/12-poc/README.md). Validar persistencia, recuperación y aislamiento con dobles antes de cualquier ensayo autorizado con Gmail.
+Añadir cuentas IMAP de solo lectura con un servidor simulado. Outlook irá después, porque exige registrar una aplicación en Microsoft.
+
+Queda pendiente probar varias cuentas reales de Gmail a la vez y un buzón grande, y comprobar un paquete MSIX cuando esté disponible la cuenta de Microsoft Store.
 
 ## Hitos funcionales tentativos
 
-- 0.1.0 — inventario Gmail de solo lectura.
-- 0.2.0 — varias cuentas Gmail con aislamiento de datos.
+- 0.1.0 — aplicación instalable en Windows con inventario de solo lectura para varias cuentas Gmail.
+- 0.2.0 — sincronización de cambios, macOS y Linux.
 - 0.3.0 y 0.4.0 — incorporación progresiva de IMAP y Outlook.
 - 0.5.0 — simulación de reglas y excepciones.
 - 0.6.0 y 0.7.0 — organización reversible, retención y cuarentena.
 - 0.8.0 y 0.9.0 — automatización, agentes e IA opcional.
+- Sin fecha — versión alojada con inicio de sesión.
 - 1.0.0 — distribución estable tras verificar seguridad, instalación, actualización y recuperación.

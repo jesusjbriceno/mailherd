@@ -55,7 +55,9 @@ Registrar por ID la revisión evaluada, resultado observado, estado y evidencia 
 
 - **Preparación y acción.** Procesar A completa con corte fijo.
 - **Resultado esperado.** Resultado completo según la referencia de A.
-- **Fallo.** Los subtotales no cuadran o falta el corte.
+- **Variaciones.** Recibir un mensaje posterior al corte. Conectar una cuenta autorizada sin mensajes. Omitir el estado de lectura de un mensaje.
+- **Resultado de las variaciones.** El mensaje posterior queda fuera de los recuentos y se informa de uno excluido. La cuenta vacía termina completa con cero. El estado omitido figura como desconocido.
+- **Fallo.** Los subtotales no cuadran, falta el corte o un estado desconocido se cuenta como leído.
 
 ### SEC-01
 
@@ -68,6 +70,24 @@ Registrar por ID la revisión evaluada, resultado observado, estado y evidencia 
 - **Preparación y acción.** Inyectar TEST-SECRET-ONLY y TEST-SUBJECT-ONLY en errores simulados.
 - **Resultado esperado.** El diagnóstico identifica fase y causa sin los marcadores ni direcciones.
 - **Fallo.** Aparece un marcador o dirección en las trazas.
+
+### ACC-03
+
+- **Preparación y acción.** Conectar cuatro cuentas ficticias, tres con acceso propio y una que comparte el de otra. Retirar el acceso de la primera.
+- **Resultado esperado.** Cada cuenta usa su configuración. Las otras tres siguen funcionando.
+- **Fallo.** Una cuenta usa el acceso de otra o el cambio afecta a una cuenta ajena.
+
+### SEC-03
+
+- **Preparación y acción.** Abrir la aplicación con un inventario, revisar los puertos y registrar las respuestas que recibe la interfaz. Pedir una operación que no esté permitida.
+- **Resultado esperado.** Ningún puerto a la escucha. Las respuestas no contienen credenciales ni cursores. La operación se rechaza.
+- **Fallo.** Un programa o equipo ajeno puede consultar los datos por la red.
+
+### INS-01
+
+- **Preparación y acción.** Con un usuario sin permisos de administrador, instalar, salir por completo de la aplicación tras los primeros seis mensajes, reabrir, actualizar y desinstalar. Cerrar solo la ventana no vale para este caso, porque el inventario continúa en la bandeja. Comprobar aparte que lo hace.
+- **Resultado esperado.** Termina con doce mensajes. La actualización conserva los datos. La desinstalación retira la aplicación y permite decidir si se borran los datos.
+- **Fallo.** Hace falta instalar otro programa, abrir una terminal o se pierden datos confirmados.
 
 ### NFR-01
 

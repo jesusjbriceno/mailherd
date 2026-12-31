@@ -1,6 +1,6 @@
 # MH-P07 · Evaluación técnica
 
-Revisión de diseño del 29 de diciembre de 2026. La [medición reproducible](mediciones.md) cubre una operación de persistencia local. El resto de la comparación es documental. Siguen abiertas la selección de tecnologías, la distribución y la ubicación del servidor.
+Revisión de diseño del 29 de diciembre de 2026. La [medición reproducible](mediciones.md) cubre una operación de persistencia local. El resto de la comparación es documental. El 30 de diciembre se eligió una aplicación de escritorio con Rust y Tauri, con condición, en el [ADR 0003](../adr/0003-aplicacion-de-escritorio.md). Este documento conserva la comparación previa de backend. Su orden de candidatos y su propuesta de imagen OCI ya no son el plan vigente.
 
 ## Recomendación para MH-P08
 

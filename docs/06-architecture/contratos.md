@@ -10,7 +10,7 @@ Los nombres describen operaciones lógicas. No fijan rutas HTTP, clases, seriali
 | --- | --- | --- |
 | Iniciar inventario | Cuenta, filtros admitidos, identificador de solicitud | Referencia y estado. Repetir la misma solicitud del mismo actor y cuenta con los mismos parámetros devuelve el mismo trabajo. Si cambian los parámetros se devuelve conflicto. |
 | Consultar estado | Referencia de trabajo | Estado, fase, revisión, procesados únicos, cobertura, próxima fecha de intento si existe y causa pública. |
-| Consultar informe | Cuenta, ámbito y revisión autorizada | Corte, cobertura y agregados de esa revisión. Si no está disponible, indicarlo sin cambiar a otra silenciosamente. |
+| Consultar informe | Cuenta, ámbito y revisión autorizada | Corte, cobertura y agregados de esa revisión. Si no está disponible, indicarlo sin cambiar a otra silenciosamente. Tras desconectar solo puede leerlo el titular con acceso local, y el servicio lo comprueba en cada consulta. |
 | Pausar o reanudar | Referencia de trabajo y versión esperada | Nueva versión. Reanudar conserva el último lote solo si continúan vigentes la autorización, el ámbito y el cursor. |
 | Cancelar | Referencia de trabajo | Estado terminal. Repetir la cancelación no repite efectos. La próxima solicitud nueva obtiene otro trabajo. |
 | Desconectar | Cuenta y generación esperada | Estado local y situación de la revocación remota. Una petición antigua no puede desconectar una vinculación posterior. |
@@ -41,7 +41,7 @@ Cada petición comprueba actor, operación y cuenta, también cuando recupera un
 | Cambio | Alta o actualización de una observación, retirada de una pertenencia o baja confirmada. La salida de una carpeta no prueba la desaparición global. |
 | Página | Posición de entrada, cambios validados, continuación o fin explícito, indicios de cobertura y referencia incremental candidata si procede. Una página vacía puede tener continuación. |
 | Posición | Inicio, cursor de página opaco o fin del recorrido. Vincular al ámbito, la ejecución, la generación y, si procede, la carpeta. Mantener aparte el cursor incremental de una ronda completada. |
-| Informe | Revisión, cobertura del recorrido, corte, alcance, exclusiones, mensajes únicos, distribución por remitente, periodo y lectura, subtotales de bytes por calidad y número de ausencias. |
+| Informe | Revisión, cobertura del recorrido, corte, alcance, exclusiones, mensajes posteriores al corte excluidos, mensajes únicos, distribución por remitente, periodo y lectura, con los estados de lectura desconocidos aparte, subtotales de bytes por calidad y número de ausencias. |
 
 Usar cambios parciales con semántica explícita. Campo omitido en un evento incremental significa conservar el valor previo. Desconocido declarado significa que ese dato ha dejado de estar disponible. Si una actualización no permite reconstruir el registro, recuperar los metadatos permitidos o detener ese lote como incompleto. Nunca inferir lectura o tamaño a partir del silencio del proveedor.
 

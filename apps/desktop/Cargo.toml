@@ -1,0 +1,22 @@
+[package]
+name = "mailherd-desktop"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "MailHerd desktop app"
+
+[[bin]]
+name = "MailHerd"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+mailherd-service = { path = "../../crates/service" }
+# Same version the dialog plugin uses; the plugin hides whether a dialog was dismissed.
+rfd = { version = "0.18", default-features = false, features = ["common-controls-v6"] }
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"

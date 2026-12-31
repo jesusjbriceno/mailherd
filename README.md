@@ -7,32 +7,81 @@
 
 **Your mail. Your rules. Your infrastructure.**
 
-MailHerd is a self-hosted project for organizing several inboxes from one place while keeping your preferred mail client. Gmail, Outlook and IMAP are target providers. The design works without an AI service.
+MailHerd is an open-source desktop app for understanding and organizing several inboxes from your own computer while you keep your preferred mail client. It has no MailHerd server and works without an AI service.
 
-**Status · Design stage.** The repository includes documentation, visual assets and a [synthetic storage benchmark](docs/05-technology/mediciones.md) (Spanish). No backend is deployed and no mailboxes are connected. The first milestone is a read-only inventory of one Gmail account.
+[Español](README.es.md) · [Documentation](docs/README.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-**Try the [offline interface prototype](docs/09-interface/README.md).** Open [index.html](docs/09-interface/index.html) from a local clone to explore two simulated accounts, inspect proposals and edit rules. Reloading resets the demo.
+![MailHerd on Windows with the inventory of two of its four fictitious sample accounts](docs/assets/inventario.png)
 
-With Git and Node.js 24.24.0, run `npm run verify` or `node tools/verify.mjs` from the repository root. No package installation is required. See the [environment guide (Spanish)](docs/11-environment/README.md).
+> **Status: early development.** The app runs on Windows and one real Gmail account has completed its inventory. There are no signed downloads yet, so you need to build it from source.
 
-Run `npm run poc` to check the [read-only inventory specification (Spanish)](docs/12-poc/README.md) against an in-memory provider.
+## Why
 
-The [provider assessment (Spanish)](docs/03-providers/viabilidad.md) compares documented capabilities and lists tests still to run with simulated accounts.
+Cleaning up years of mail usually means giving a third-party service access to every message, or repeating the same work in each account. MailHerd reads each account from your computer and shows who fills it. Future versions will propose changes that you can inspect first. For example, if a store sends you a receipt and a promotion on the same day, MailHerd should explain why the receipt is protected before suggesting that you clean up the promotion.
 
-The [threat model](docs/04-security/amenazas.md) and [security test plan](docs/04-security/pruebas.md) describe proposed safeguards in Spanish. Implementation and verification are pending.
+## What works today
 
-The proposed [inventory architecture (Spanish)](docs/06-architecture/arquitectura.md) describes how work resumes after interruption and how account access is checked.
+| Area | Status |
+| --- | --- |
+| Inventory by account: messages, threads, read and unread, estimated size and main senders | Available |
+| Sample accounts with fictitious data, to try the app without connecting anything | Available |
+| Gmail, read-only, with separate access for each account | Available on Windows. Tested with one real account of 855 messages. Several real accounts at once and large mailboxes still need testing |
+| Pause, close or lose power, then resume | Available |
+| Encrypted inventories and protected credentials | Available on Windows |
+| IMAP and Outlook | Planned. IMAP comes first |
+| Rules, reversible cleanup and agents | Planned. Only local simulations with synthetic data exist |
+| macOS and Linux | Planned. The engine is tested there, but real accounts cannot be connected yet |
 
-The [capability model (Spanish)](docs/07-capabilities/modelo.md) distinguishes missing permissions, unsupported operations, temporary outages and unknown capabilities. A local experiment uses simulated accounts.
+## Privacy by design
 
-Run the [local rule simulator (Spanish)](docs/08-rules/pruebas.md) to inspect proposals on synthetic messages. It cannot change a mailbox.
+- MailHerd asks Google only for `gmail.metadata`. It cannot read message bodies or change your mail, and it does not request subjects.
+- The inventory is stored on your computer, encrypted with SQLCipher. Windows protects the key and the Gmail credentials for your user account.
+- You create your own Google access, so it does not pass through a shared MailHerd service. The [Gmail guide (Spanish)](docs/13-gmail/README.md) explains each step.
+- This does not protect you from malware already running as your user. The [threat model (Spanish)](docs/04-security/amenazas.md) describes the limits. There has been no independent security audit.
 
-The [agent laboratory (Spanish)](docs/10-agents/contrato.md) tests account permissions, aggregate reports and inactive rule drafts without external agents or models.
+## Build and test
 
-Imagine receiving a receipt and a promotion from the same store. MailHerd should explain why the receipt is protected and show the promotion as a cleanup candidate before anything changes.
+The engine, Gmail connector, credential vault and account service are Rust crates. You need stable Rust, a C compiler, Perl and make.
 
-[Español](README.es.md) · [Documentation](docs/README.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+```sh
+git clone https://github.com/jesusjbriceno/mailherd.git
+cd mailherd
+cargo test --locked
+```
 
-Documentation is primarily in Spanish. The code is licensed under [Apache-2.0](LICENSE). For forks, attribution and the use of Argos, see the [brand guidelines (Spanish)](docs/02-brand/marca.md).
+These tests use simulated servers and synthetic data. They never contact a mail provider.
 
-A project by Universo Invisible. [MailHerd visual identity (Spanish)](docs/02-brand/identidad.md)
+To create the Windows installer, install the Tauri 2 CLI and run this from `apps/desktop` on Windows:
+
+```sh
+tauri build --bundles nsis
+```
+
+The installer is unsigned, and Smart App Control may block it. The [environment guide (Spanish)](docs/11-environment/README.md) covers requirements and known limits.
+
+The documentation checks and design labs need Node.js 24.24.0 and no packages. Run `npm run verify`.
+
+## How it is organized
+
+| Path | Responsibility |
+| --- | --- |
+| [apps/desktop](apps/desktop/src/main.rs) | Tauri app and its window |
+| [crates/service](crates/service/src/lib.rs) | Accounts, permissions and one worker per account |
+| [crates/gmail](crates/gmail/src/lib.rs) | Read-only Gmail connector and authorization |
+| [crates/engine](crates/engine/src/lib.rs) | Resumable inventory on SQLite |
+| [crates/vault](crates/vault/src/lib.rs) | Credentials protected by the operating system |
+| [tools/bench](docs/12-poc/README.md) | Synthetic labs used to design inventory, rules and agents |
+
+The [desktop decision record (Spanish)](docs/adr/0003-aplicacion-de-escritorio.md) explains why the project uses Rust and Tauri.
+
+## Take part
+
+Issues and pull requests are welcome in English or Spanish. Provider details, reproducible cases and trials on other systems are especially useful. Never attach real mail, addresses, tokens or client files. Start with the [contribution guide (Spanish)](CONTRIBUTING.md). Report vulnerabilities through the [private channel](https://github.com/jesusjbriceno/mailherd/security/advisories/new).
+
+Most of the detailed documentation is in Spanish.
+
+## License
+
+Code and artwork are available under [Apache-2.0](LICENSE). For forks, attribution and the use of Argos, see the [brand guidelines (Spanish)](docs/02-brand/marca.md).
+
+A project by Universo Invisible.

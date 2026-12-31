@@ -1,6 +1,6 @@
 # Contribuir a MailHerd
 
-Consulta la [hoja de ruta](ROADMAP.md) y las [decisiones](docs/00-overview/decisiones.md). El proyecto está en diseño. Son especialmente útiles casos de uso reproducibles y comparativas de capacidades de proveedores.
+Consulta la [hoja de ruta](ROADMAP.md) y las [decisiones](docs/00-overview/decisiones.md). El proyecto está en desarrollo inicial: la aplicación de escritorio funciona en Windows y una cuenta real de Gmail ha completado su inventario. Son especialmente útiles casos de uso reproducibles y comparativas de capacidades de proveedores.
 
 ## Preparar el cambio
 
@@ -17,7 +17,7 @@ Si propones otras condiciones, indícalas antes de la revisión. Para material d
 
 Para cambios gráficos, consulta la [política de marca](docs/02-brand/marca.md) y la [guía visual](docs/02-brand/identidad.md). Adjunta una comparación sobre fondos claros y oscuros y, para iconos, a 16, 32 y 64 píxeles. Comprueba que los SVG no cargan recursos externos ni ejecutan scripts.
 
-Ejecuta la [verificación local](docs/11-environment/README.md) antes de enviar cambios y describe las limitaciones de tu entorno.
+Ejecuta la [verificación local](docs/11-environment/README.md) antes de enviar cambios y describe las limitaciones de tu entorno. Antes de enviar cambios en Rust, ejecuta las mismas comprobaciones que la integración continua: `cargo fmt --all --check`, `cargo clippy --locked --all-targets -- -D warnings` y `cargo test --locked`.
 
 ## Solicitar revisión
 

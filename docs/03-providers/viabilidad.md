@@ -1,6 +1,6 @@
 # MH-P05 · Viabilidad del inventario de correo
 
-Revisión documental del 29 de diciembre de 2026. Alcance de [MH-P02](../01-product/requisitos.md) y su [protocolo de aceptación](../01-product/aceptacion.md). Las operaciones descritas son candidatas para simulación. No hay conectores implementados, mediciones remotas ni cuentas verificadas.
+Revisión documental del 29 de diciembre de 2026. Alcance de [MH-P02](../01-product/requisitos.md) y su [protocolo de aceptación](../01-product/aceptacion.md). Las operaciones descritas son candidatas para simulación. Después se implementó un conector de solo lectura para Gmail; Outlook e IMAP no tienen conector. Esta revisión no incluye mediciones remotas ni cuentas verificadas.
 
 ## Conclusión para el primer hito
 

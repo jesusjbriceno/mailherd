@@ -1,6 +1,6 @@
 # MH-P08 · Arquitectura del inventario
 
-Propuesta de diseño para la primera prueba de concepto. El recorrido debe funcionar con una cuenta ficticia, un conector simulado y un cliente local. El primer hito funcional previsto es Gmail en solo lectura. Ningún conector real está disponible.
+Propuesta de diseño para la primera prueba de concepto. El recorrido debía funcionar con una cuenta ficticia, un conector simulado y un cliente local. Hoy el [motor](../../crates/engine/src/lib.rs) y la [aplicación de escritorio](../../apps/desktop/src/main.rs) siguen este diseño, y el conector de Gmail de solo lectura está implementado. Outlook e IMAP no tienen conector.
 
 - [Contratos de módulos y datos](contratos.md)
 - [Ejecución, recuperación y pruebas](sincronizacion.md)
@@ -10,6 +10,18 @@ Propuesta de diseño para la primera prueba de concepto. El recorrido debe funci
 ## Qué recibe el usuario
 
 Al iniciar el inventario se obtiene una referencia de trabajo. El cliente puede cerrarse y consultar después el último estado confirmado. Si el proveedor interrumpe el recorrido tras seis mensajes, el resultado muestra seis, el corte y la causa de la interrupción. Los datos de una ejecución anterior se consultan aparte con su propio corte. Una autorización retirada impide empezar nuevas lecturas y descarta las respuestas en vuelo.
+
+## Aplicación de escritorio
+
+El [ADR 0003](../adr/0003-aplicacion-de-escritorio.md) sitúa esta arquitectura en una aplicación con Rust y Tauri. Cerrar la ventana no detiene el inventario, que continúa en la bandeja del sistema. Al salir por completo o apagar el equipo, el trabajo se reanuda desde el último lote confirmado en el siguiente arranque.
+
+| Parte | Responsabilidad | No puede |
+| --- | --- | --- |
+| Interfaz | Mostrar informes y pedir operaciones de una lista cerrada | Recibir credenciales o cursores, abrir archivos o usar la red |
+| Aplicación | Ventana, bandeja, permisos de la interfaz y arranque | Decidir sobre datos o autorización |
+| Motor | Cuentas, trabajos, confirmación de lotes, informes y persistencia | Depender de la ventana o de Tauri |
+
+El actor es el usuario de la sesión del sistema operativo. Cada cuenta de correo guarda su propia [configuración de Google](../13-gmail/README.md). Varias cuentas pueden compartir la misma sin compartir autorización ni datos.
 
 ## Dependencias
 
@@ -57,7 +69,7 @@ stateDiagram-v2
 - Una cuenta local se vincula a una identidad remota verificada dentro de un proveedor. Otra identidad exige otra cuenta local. El correo visible es un atributo de presentación.
 - Cada nueva autorización o invalidación cambia la generación de acceso. Desconectar invalida la generación, cancela sus trabajos y bloquea sus nuevas consultas remotas en una operación local. Las reservas anteriores quedan sin efecto.
 - Registrar por separado si la revocación en el proveedor se confirmó o sigue pendiente. Una reconexión no reactiva trabajos antiguos ni reutiliza sus cursores. Volver a evaluar el alcance y comenzar una nueva ejecución.
-- La desconexión conserva el inventario según la política de retención. Consultarlo requiere autorización local de lectura vigente. El borrado local es una operación distinta que incluye datos derivados, cachés y el registro de bajas para restauraciones. Los plazos siguen abiertos en [MH-P06](../04-security/amenazas.md).
+- La desconexión conserva el inventario según la política de retención. Solo puede consultarlo el titular, con autorización local de lectura vigente. El borrado local es una operación distinta que incluye datos derivados, cachés y el registro de bajas para restauraciones. Los plazos siguen abiertos en [MH-P06](../04-security/amenazas.md).
 
 ## Extensiones y límites del primer hito
 

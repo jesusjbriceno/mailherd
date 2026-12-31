@@ -1,0 +1,13 @@
+[workspace]
+resolver = "3"
+members = ["crates/engine", "crates/gmail", "crates/vault", "crates/service", "apps/desktop"]
+# The desktop app needs a WebView toolkit, so it is built on request.
+default-members = ["crates/engine", "crates/gmail", "crates/vault", "crates/service"]
+
+[workspace.package]
+edition = "2024"
+license = "Apache-2.0"
+
+[profile.release]
+lto = "thin"
+strip = true

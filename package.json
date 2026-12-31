@@ -1,6 +1,7 @@
 {
   "name": "mailherd-labs",
   "private": true,
+  "license": "Apache-2.0",
   "engines": { "node": "24.24.0" },
   "scripts": {
     "poc": "node tools/bench/poc.test.mjs",

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="es" class="mailherd">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MailHerd</title>
+  <link rel="stylesheet" href="brand/mailherd.css">
+  <link rel="stylesheet" href="brand/panel.css">
+  <link rel="stylesheet" href="app.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header>
+    <span class="logo"><img class="light" src="brand/mailherd.svg" alt="MailHerd"><img class="dark" src="brand/mailherd-dark.svg" alt="MailHerd"></span>
+    <button class="btn" data-command="quit">Salir por completo</button>
+  </header>
+  <main id="content"></main>
+  <p id="toast" role="status"></p>
+  <dialog id="confirm" class="card pad" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-text"></p>
+      <div class="row"><button class="btn" value="" autofocus>Volver</button><button class="btn primary" value="yes"></button></div>
+    </form>
+  </dialog>
+</body>
+</html>
