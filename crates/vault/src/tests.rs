@@ -457,3 +457,157 @@ fn protector_support_is_reported() {
         assert!(default.database_keys_supported());
     }
 }
+
+// ---------------------------------------------------------------------------
+// T2 / S7, S9: IMAP credentials next to the 0.1.x Gmail ones.
+// ---------------------------------------------------------------------------
+
+fn imap_credential(label: &str) -> ImapCredential {
+    ImapCredential {
+        host: format!("{label}.example.org"),
+        username: format!("User-{label}"),
+        password: Secret::new(format!("password-{label}")),
+    }
+}
+
+#[test]
+fn gmail_version_1_plaintext_saved_by_0_1_x_still_loads() {
+    let dir = TempDir::new();
+    let vault = Vault::with_protector(dir.path(), Box::new(FakeProtector::new()));
+    let account = "gmail:owner@example.com";
+    // Literal version-1 plaintext as written by 0.1.x, not produced by save().
+    let plaintext = br#"{"version":1,"client_id":"legacy-client-id","client_secret":"legacy-client-secret","refresh_token":"legacy-refresh-token"}"#;
+    let protected = FakeProtector::new()
+        .protect(plaintext, account.as_bytes())
+        .expect("protect legacy plaintext");
+    fs::create_dir_all(dir.path()).expect("vault dir");
+    fs::write(dir.path().join(sha_hex(account)), protected).expect("write legacy file");
+    let loaded = vault.load(account).expect("load").expect("present");
+    assert_eq!(loaded.client_id, "legacy-client-id");
+    assert_eq!(loaded.client_secret, "legacy-client-secret");
+    assert_eq!(loaded.refresh_token, "legacy-refresh-token");
+}
+
+#[test]
+fn imap_credential_round_trip_uses_own_version_kind_and_redacted_debug() {
+    let dir = TempDir::new();
+    let (protector, captured) = FakeProtector::capturing();
+    let vault = Vault::with_protector(dir.path(), Box::new(protector));
+    let account = "imap:example.org:owner@example.org";
+    let expected = ImapCredential {
+        host: "example.org".to_string(),
+        username: "Owner@Example.org".to_string(),
+        password: Secret::new("imap-secret-sentinel"),
+    };
+    vault.save_imap(account, &expected).expect("save imap");
+    let plaintext = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&plaintext).expect("json");
+    assert_eq!(value["version"], 1);
+    assert_eq!(value["kind"], "imap");
+    assert_eq!(value["host"], "example.org");
+    assert_eq!(value["username"], "Owner@Example.org");
+    assert_eq!(value["password"], "imap-secret-sentinel");
+    let on_disk_path = dir.path().join(sha_hex(account));
+    let on_disk = fs::read(&on_disk_path).expect("read protected file");
+    assert!(!on_disk.starts_with(b"{"), "file is protected");
+    let rendered = String::from_utf8_lossy(&on_disk);
+    for needle in ["example.org", "Owner@Example.org", "imap-secret-sentinel"] {
+        assert!(!rendered.contains(needle), "file leaked {needle}");
+    }
+    assert_eq!(
+        vault.load_imap(account).expect("load"),
+        Some(expected.clone())
+    );
+    let rendered = format!("{expected:?}");
+    for needle in ["example.org", "Owner@Example.org", "imap-secret-sentinel"] {
+        assert!(!rendered.contains(needle), "debug leaked {needle}");
+    }
+    vault
+        .save_imap(account, &imap_credential("new"))
+        .expect("replace");
+    assert_eq!(
+        vault.load_imap(account).expect("load replaced"),
+        Some(imap_credential("new"))
+    );
+    let entries: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, vec![sha_hex(account)]);
+}
+
+#[test]
+fn loading_one_credential_kind_as_the_other_is_unreadable() {
+    let dir = TempDir::new();
+    let vault = Vault::with_protector(dir.path(), Box::new(FakeProtector::new()));
+    let gmail_id = "gmail:owner@example.com";
+    vault
+        .save(gmail_id, &credential("one"))
+        .expect("save gmail");
+    assert_eq!(vault.load_imap(gmail_id), Err(VaultError::Unreadable));
+    let imap_id = "imap:example.org:owner@example.org";
+    vault
+        .save_imap(imap_id, &imap_credential("one"))
+        .expect("save imap");
+    assert_eq!(vault.load(imap_id), Err(VaultError::Unreadable));
+
+    let path = dir.path().join(sha_hex(imap_id));
+    let bad_files: [&[u8]; 5] = [
+        br#"{"version":1,"kind":"gmail","host":"example.org","username":"u","password":"p"}"#,
+        br#"{"version":2,"kind":"imap","host":"example.org","username":"u","password":"p"}"#,
+        br#"{"version":1,"kind":"imap","host":"example.org","username":"u"}"#,
+        br#"{"version":1,"kind":"imap","host":"","username":"u","password":"p"}"#,
+        br#"{"version":1,"kind":"imap","host":"example.org","username":"u","password":""}"#,
+    ];
+    for bad in bad_files {
+        let protected = FakeProtector::new()
+            .protect(bad, imap_id.as_bytes())
+            .expect("protect bad");
+        fs::write(&path, protected).expect("write bad");
+        assert_eq!(vault.load_imap(imap_id), Err(VaultError::Unreadable));
+    }
+}
+
+#[test]
+fn imap_credentials_share_account_entropy_delete_and_retain() {
+    let dir = TempDir::new();
+    let entropies = Arc::new(Mutex::new(Vec::new()));
+    let vault = Vault::with_protector(
+        dir.path(),
+        Box::new(EntropyProtector {
+            entropies: entropies.clone(),
+        }),
+    );
+    let account = "imap:example.org:owner@example.org";
+    vault
+        .save_imap(account, &imap_credential("one"))
+        .expect("save imap");
+    assert_eq!(entropies.lock().unwrap()[0], account.as_bytes());
+    let orphan = "imap:example.org:orphan@example.org";
+    vault
+        .save_imap(orphan, &imap_credential("orphan"))
+        .expect("save orphan");
+    vault.retain([account]).expect("retain");
+    assert!(vault.load_imap(account).expect("keep").is_some());
+    assert_eq!(vault.load_imap(orphan).expect("orphan"), None);
+    vault.delete(account).expect("delete");
+    vault.delete(account).expect("delete again");
+    assert_eq!(vault.load_imap(account).expect("after delete"), None);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn default_protector_also_refuses_imap_credentials() {
+    let dir = TempDir::new();
+    let account = "imap:example.org:owner@example.org";
+    let vault = Vault::new(dir.path());
+    assert_eq!(
+        vault.save_imap(account, &imap_credential("one")),
+        Err(VaultError::Unsupported)
+    );
+    assert!(!dir.path().join(sha_hex(account)).exists());
+    let fake = Vault::with_protector(dir.path(), Box::new(FakeProtector::new()));
+    fake.save_imap(account, &imap_credential("one"))
+        .expect("fake save");
+    assert_eq!(vault.load_imap(account), Err(VaultError::Unsupported));
+}

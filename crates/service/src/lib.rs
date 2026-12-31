@@ -5,6 +5,7 @@ use mailherd_engine::{
 };
 use serde::{Serialize, Serializer};
 use std::collections::HashMap;
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -14,16 +15,20 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub use mailherd_engine::{AccountInfo, Report, SAMPLE_CUTOFF};
 pub use mailherd_vault::{
-    Credential, DATABASE_KEY_FILE, DatabaseKey, Protector, Secret, Vault, VaultError,
+    Credential, DATABASE_KEY_FILE, DatabaseKey, ImapCredential, Protector, Secret, Vault,
+    VaultError,
 };
 
 mod database;
 pub mod google;
+mod imap_connector;
 pub use database::{open_service, open_service_with, reset_data, reset_data_with_vault};
 pub use google::{GoogleConnector, SystemBrowser};
+pub use imap_connector::ImapServerConnector;
 
 pub const SAMPLE_PROVIDER: &str = "synthetic";
 pub const GMAIL_PROVIDER: &str = "gmail";
+pub const IMAP_PROVIDER: &str = "imap";
 pub const SAMPLE_ACCOUNTS: [(&str, &str); 4] = [
     ("A", "Personal"),
     ("B", "Trabajo"),
@@ -81,6 +86,22 @@ pub enum ServiceError {
     Listener,
     #[error("random generation failed")]
     Random,
+    #[error("server certificate rejected")]
+    Certificate,
+    #[error("server not reachable")]
+    Unreachable,
+    #[error("login rejected")]
+    LoginRejected,
+    #[error("server did not open the folder read-only")]
+    NotReadOnly,
+    #[error("server not supported")]
+    UnsupportedServer,
+    #[error("use the Gmail connection instead")]
+    UseGmail,
+    #[error("use the Outlook connection instead")]
+    UseOutlook,
+    #[error("unknown provider")]
+    UnknownProvider,
     #[error("provider error")]
     Provider(#[from] ProviderError),
     /// The attempt failed and Google could not be told to forget the new grant.
@@ -131,6 +152,14 @@ impl ServiceError {
             ServiceError::Malformed => "malformed",
             ServiceError::Listener => "listener",
             ServiceError::Random => "random",
+            ServiceError::Certificate => "certificate",
+            ServiceError::Unreachable => "unreachable",
+            ServiceError::LoginRejected => "login-rejected",
+            ServiceError::NotReadOnly => "not-read-only",
+            ServiceError::UnsupportedServer => "unsupported-server",
+            ServiceError::UseGmail => "use-gmail",
+            ServiceError::UseOutlook => "use-outlook",
+            ServiceError::UnknownProvider => "unknown-provider",
             ServiceError::Provider(error) => match error {
                 ProviderError::Quota { .. } => "quota",
                 ProviderError::Revoked => "revoked",
@@ -178,6 +207,9 @@ pub struct OverviewItem {
 #[serde(rename_all = "camelCase")]
 pub struct DisconnectResult {
     pub account: AccountInfo,
+    /// Provider of the account, so the window can tell a local deletion from
+    /// a Google revocation result.
+    pub provider: String,
     /// Google accepted the request. It may take a while to apply it.
     pub revoked: bool,
     /// Categorical code of the failure otherwise.
@@ -221,8 +253,34 @@ pub trait GmailConnector: Send + Sync {
     fn revoke(&self, credential: &Credential) -> Result<(), ServiceError>;
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct ImapRequest {
+    pub address: String,
+    pub host: String,
+    pub username: Option<String>,
+    pub password: Secret,
+}
+
+impl fmt::Debug for ImapRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImapRequest")
+            .field("address", &"<redacted>")
+            .field("host", &"<redacted>")
+            .field("username", &"<redacted>")
+            .field("password", &self.password)
+            .finish()
+    }
+}
+
+pub trait ImapConnector: Send + Sync {
+    /// Connects, authenticates and opens INBOX read-only, then logs out.
+    fn check(&self, credential: &ImapCredential) -> Result<(), ServiceError>;
+    fn provider(&self, credential: &ImapCredential) -> Result<Box<dyn MailProvider>, ServiceError>;
+}
+
 struct PendingAuth {
     cancel: Arc<AtomicBool>,
+    provider: &'static str,
 }
 
 struct WorkerHandle {
@@ -236,6 +294,7 @@ struct Inner {
     engine: Engine,
     vault: Arc<Vault>,
     connector: Arc<dyn GmailConnector>,
+    imap_connector: Arc<dyn ImapConnector>,
     browser: Arc<dyn BrowserOpener>,
     workers: Mutex<HashMap<String, WorkerHandle>>,
     zombies: Mutex<Vec<JoinHandle<()>>>,
@@ -270,11 +329,28 @@ impl Service {
         connector: Arc<dyn GmailConnector>,
         browser: Arc<dyn BrowserOpener>,
     ) -> Service {
+        Service::new_with_imap(
+            engine,
+            vault,
+            connector,
+            Arc::new(ImapServerConnector),
+            browser,
+        )
+    }
+
+    pub fn new_with_imap(
+        engine: Engine,
+        vault: Vault,
+        connector: Arc<dyn GmailConnector>,
+        imap_connector: Arc<dyn ImapConnector>,
+        browser: Arc<dyn BrowserOpener>,
+    ) -> Service {
         Service {
             inner: Arc::new(Inner {
                 engine,
                 vault: Arc::new(vault),
                 connector,
+                imap_connector,
                 browser,
                 workers: Mutex::new(HashMap::new()),
                 zombies: Mutex::new(Vec::new()),
@@ -378,6 +454,9 @@ impl Service {
         client_file: &[u8],
         reconnect: Option<&str>,
     ) -> Result<AccountInfo, ServiceError> {
+        if !self.inner.vault.credentials_supported() {
+            return Err(ServiceError::Unsupported);
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut pending = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -386,6 +465,7 @@ impl Service {
             }
             *pending = Some(PendingAuth {
                 cancel: cancel.clone(),
+                provider: GMAIL_PROVIDER,
             });
         }
         let _guard = PendingGuard {
@@ -453,13 +533,122 @@ impl Service {
             return Err(ServiceError::AddressMismatch { revoked });
         }
         // The browser step takes minutes: the account may have changed meanwhile.
+        self.finish_connect(
+            &account_id,
+            reconnect_account,
+            &cancel,
+            |error| ServiceError::GrantKept(Box::new(map_engine(error))),
+            || {
+                let kept =
+                    self.inner.discard_grant(&credential, Some(&account_id)) == Discarded::Failed;
+                Err(ServiceError::AccountExists { kept })
+            },
+            |exists| self.connect(&account_id, &address, &credential, exists),
+            |error| match self.inner.discard_grant(&credential, Some(&account_id)) {
+                Discarded::Failed => ServiceError::GrantKept(Box::new(error)),
+                Discarded::Revoked | Discarded::Shared => error,
+            },
+        )
+    }
+
+    pub fn add_imap(
+        &self,
+        request: ImapRequest,
+        reconnect: Option<&str>,
+    ) -> Result<AccountInfo, ServiceError> {
+        if !self.inner.vault.credentials_supported() {
+            return Err(ServiceError::Unsupported);
+        }
+        let raw_address = request.address;
+        let address = validate_imap_address(&raw_address)?;
+        let host = normalize_imap_host(&request.host)?;
+        if is_google_imap_host(&host) {
+            return Err(ServiceError::UseGmail);
+        }
+        if is_outlook_imap_host(&host) {
+            return Err(ServiceError::UseOutlook);
+        }
+        let username = match request.username {
+            Some(username) => username,
+            None => raw_address,
+        };
+        if !valid_imap_field(&username, 1024)
+            || !valid_imap_field(request.password.expose_secret(), 4096)
+        {
+            return Err(ServiceError::Invalid);
+        }
+        let credential = ImapCredential {
+            host: host.clone(),
+            username,
+            password: request.password,
+        };
+        let account_id = format!("imap:{host}:{address}");
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut pending = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if pending.is_some() {
+                return Err(ServiceError::AuthorizationInProgress);
+            }
+            *pending = Some(PendingAuth {
+                cancel: cancel.clone(),
+                provider: IMAP_PROVIDER,
+            });
+        }
+        let _guard = PendingGuard {
+            inner: self.inner.clone(),
+        };
+
+        let owner = self.inner.engine.owner_access();
+        let accounts_before = self.inner.engine.accounts(&owner).map_err(map_engine)?;
+        let reconnect_account = match reconnect {
+            Some(id) => Some(
+                accounts_before
+                    .iter()
+                    .find(|account| account.id == id && account.provider == IMAP_PROVIDER)
+                    .ok_or(ServiceError::UnknownReconnect)?,
+            ),
+            None => None,
+        };
+        if reconnect_account.is_some_and(|expected| expected.id != account_id) {
+            return Err(ServiceError::AddressMismatch { revoked: false });
+        }
+
+        let checked = self.inner.imap_connector.check(&credential);
+        if cancel.load(Ordering::SeqCst) {
+            return Err(ServiceError::Cancelled);
+        }
+        checked?;
+
+        self.finish_connect(
+            &account_id,
+            reconnect_account,
+            &cancel,
+            map_engine,
+            || Err(ServiceError::AccountExists { kept: false }),
+            |exists| self.connect_imap(&account_id, &address, &credential, exists),
+            |error| error,
+        )
+    }
+
+    /// Shared S12 order for both providers after the network or browser step:
+    /// lock, re-read, generation check, connect, and undo on failure.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_connect(
+        &self,
+        account_id: &str,
+        reconnect_account: Option<&AccountInfo>,
+        cancel: &AtomicBool,
+        accounts_error: impl FnOnce(EngineError) -> ServiceError,
+        on_exists: impl FnOnce() -> Result<AccountInfo, ServiceError>,
+        save_and_connect: impl FnOnce(bool) -> Result<(), ServiceError>,
+        on_failure: impl FnOnce(ServiceError) -> ServiceError,
+    ) -> Result<AccountInfo, ServiceError> {
         let _accounts = self.inner.lock_accounts();
+        let owner = self.inner.engine.owner_access();
         let accounts = match self.inner.engine.accounts(&owner) {
             Ok(accounts) => accounts,
-            Err(error) => {
-                // Without the accounts nothing is revoked: a working one may share it.
-                return Err(ServiceError::GrantKept(Box::new(map_engine(error))));
-            }
+            Err(error) => return Err(accounts_error(error)),
         };
         let existing = accounts
             .into_iter()
@@ -467,30 +656,22 @@ impl Service {
         let connected = existing
             .as_ref()
             .is_some_and(|account| account.state == "connected");
-        let result = if cancel.load(Ordering::SeqCst) {
-            Err(ServiceError::Cancelled)
-        } else if reconnect_account.is_some_and(|before| {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(on_failure(ServiceError::Cancelled));
+        }
+        if reconnect_account.is_some_and(|before| {
             existing.as_ref().map(|now| now.generation) != Some(before.generation)
                 || existing.as_ref().map(|now| &now.state) != Some(&before.state)
         }) {
-            Err(ServiceError::Changed)
-        } else if connected && reconnect.is_none() {
-            let kept =
-                self.inner.discard_grant(&credential, Some(&account_id)) == Discarded::Failed;
-            return Err(ServiceError::AccountExists { kept });
-        } else {
-            self.connect(&account_id, &address, &credential, existing.is_some())
-                .inspect_err(|_| self.undo_connect(&account_id, connected))
-        };
-        if let Err(error) = result {
-            return Err(
-                match self.inner.discard_grant(&credential, Some(&account_id)) {
-                    Discarded::Failed => ServiceError::GrantKept(Box::new(error)),
-                    Discarded::Revoked | Discarded::Shared => error,
-                },
-            );
+            return Err(on_failure(ServiceError::Changed));
         }
-        self.account_info(&account_id)
+        if connected && reconnect_account.is_none() {
+            return on_exists();
+        }
+        save_and_connect(existing.is_some())
+            .inspect_err(|_| self.undo_connect(account_id, connected))
+            .map_err(on_failure)?;
+        self.account_info(account_id)
     }
 
     /// After a failed attempt a connected account goes on with whichever
@@ -535,15 +716,50 @@ impl Service {
         inner.engine.authorize(id, None).map_err(map_engine)?;
         inner
             .engine
-            .start_inventory(id, &inner.next_request_id(), now_ms())
+            .start_inventory(id, &inner.next_request_id(GMAIL_PROVIDER), now_ms())
+            .map_err(map_engine)?;
+        self.spawn_worker_for(&self.account_info(id)?)
+    }
+
+    /// Saves the IMAP credential before the account can use it.
+    fn connect_imap(
+        &self,
+        id: &str,
+        address: &str,
+        credential: &ImapCredential,
+        exists: bool,
+    ) -> Result<(), ServiceError> {
+        let inner = &self.inner;
+        inner.retire_worker(id);
+        inner
+            .save_imap_credential(id, credential)
+            .map_err(map_vault)?;
+        if !exists {
+            inner
+                .engine
+                .add_account(id, address, IMAP_PROVIDER, None)
+                .map_err(map_engine)?;
+        }
+        inner.engine.authorize(id, None).map_err(map_engine)?;
+        inner
+            .engine
+            .start_inventory(id, &inner.next_request_id(IMAP_PROVIDER), now_ms())
             .map_err(map_engine)?;
         self.spawn_worker_for(&self.account_info(id)?)
     }
 
     /// True while the user is authorising an account in the browser.
     pub fn authorizing(&self) -> bool {
+        self.authorizing_provider().is_some()
+    }
+
+    /// Provider of the connection in progress, if any.
+    pub fn authorizing_provider(&self) -> Option<&'static str> {
         let pending = self.inner.pending.lock();
-        pending.unwrap_or_else(|e| e.into_inner()).is_some()
+        pending
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|pending| pending.provider)
     }
 
     pub fn cancel_authorization(&self) -> Result<(), ServiceError> {
@@ -563,10 +779,11 @@ impl Service {
         // A worker created during a reconnection would keep the old credential.
         let _accounts = self.inner.lock_accounts();
         let info = self.account_info(account)?;
-        let cutoff = if info.provider == GMAIL_PROVIDER {
-            now_ms()
-        } else {
-            SAMPLE_CUTOFF
+        ensure_known_provider(&info.provider)?;
+        let cutoff = match info.provider.as_str() {
+            SAMPLE_PROVIDER => SAMPLE_CUTOFF,
+            GMAIL_PROVIDER | IMAP_PROVIDER => now_ms(),
+            _ => return Err(ServiceError::UnknownProvider),
         };
         self.inner
             .engine
@@ -581,7 +798,8 @@ impl Service {
     }
 
     pub fn pause(&self, account: &str) -> Result<(), ServiceError> {
-        self.account_info(account)?;
+        let info = self.account_info(account)?;
+        ensure_known_provider(&info.provider)?;
         let previous = self.inner.set_stop_reads(account, true);
         match self.inner.engine.pause(account) {
             Ok(_) => Ok(()),
@@ -597,6 +815,7 @@ impl Service {
     pub fn resume(&self, account: &str) -> Result<(), ServiceError> {
         let _accounts = self.inner.lock_accounts();
         let info = self.account_info(account)?;
+        ensure_known_provider(&info.provider)?;
         self.inner.engine.resume(account).map_err(map_engine)?;
         if self.inner.set_stop_reads(account, false).is_none() {
             self.spawn_worker_for(&info)?;
@@ -615,31 +834,53 @@ impl Service {
     /// also revoke a connection made meanwhile.
     fn disconnect_locked(&self, account: &str) -> Result<DisconnectResult, ServiceError> {
         let info = self.account_info(account)?;
+        ensure_known_provider(&info.provider)?;
+        let provider = info.provider.clone();
         let updated = self
             .inner
             .engine
             .disconnect(account, info.generation)
             .map_err(map_engine)?;
         self.inner.retire_worker(account);
-        let (credential, deleted) = {
-            let _guard = self
-                .inner
-                .vault_lock
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let loaded = self.inner.vault.load(account);
-            (loaded.ok().flatten(), self.inner.vault.delete(account))
-        };
-        let revoked = match credential {
-            Some(credential) => self.inner.connector.revoke(&credential),
-            None => Err(ServiceError::CredentialUnreadable),
-        };
-        deleted.map_err(map_vault)?;
-        Ok(DisconnectResult {
-            account: updated,
-            revoked: revoked.is_ok(),
-            cause: revoked.err().map(|error| error.code()),
-        })
+        match provider.as_str() {
+            GMAIL_PROVIDER => {
+                let (credential, deleted) = {
+                    let _guard = self
+                        .inner
+                        .vault_lock
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let loaded = self.inner.vault.load(account);
+                    (loaded.ok().flatten(), self.inner.vault.delete(account))
+                };
+                let revoked = match credential {
+                    Some(credential) => self.inner.connector.revoke(&credential),
+                    None => Err(ServiceError::CredentialUnreadable),
+                };
+                deleted.map_err(map_vault)?;
+                Ok(DisconnectResult {
+                    account: updated,
+                    provider,
+                    revoked: revoked.is_ok(),
+                    cause: revoked.err().map(|error| error.code()),
+                })
+            }
+            IMAP_PROVIDER | SAMPLE_PROVIDER => {
+                let _guard = self
+                    .inner
+                    .vault_lock
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                self.inner.vault.delete(account).map_err(map_vault)?;
+                Ok(DisconnectResult {
+                    account: updated,
+                    provider,
+                    revoked: false,
+                    cause: None,
+                })
+            }
+            _ => Err(ServiceError::UnknownProvider),
+        }
     }
 
     /// Disconnects first when needed and tells whether Google revoked the grant.
@@ -647,12 +888,24 @@ impl Service {
     pub fn delete_local_data(&self, account: &str) -> Result<Option<bool>, ServiceError> {
         let _accounts = self.inner.lock_accounts();
         let info = self.account_info(account)?;
-        let revoked = if info.provider != GMAIL_PROVIDER {
-            Some(true)
-        } else if info.state == "disconnected" {
-            None
-        } else {
-            Some(self.disconnect_locked(account)?.revoked)
+        ensure_known_provider(&info.provider)?;
+        let revoked = match info.provider.as_str() {
+            GMAIL_PROVIDER => {
+                if info.state == "disconnected" {
+                    None
+                } else {
+                    Some(self.disconnect_locked(account)?.revoked)
+                }
+            }
+            IMAP_PROVIDER => {
+                // Late reads are rejected before anything is deleted.
+                if info.state != "disconnected" {
+                    self.disconnect_locked(account)?;
+                }
+                Some(true)
+            }
+            SAMPLE_PROVIDER => Some(true),
+            _ => return Err(ServiceError::UnknownProvider),
         };
         self.inner.retire_worker(account);
         self.inner
@@ -714,27 +967,50 @@ impl Service {
     }
 
     fn spawn_worker_for(&self, info: &AccountInfo) -> Result<(), ServiceError> {
-        if info.provider != GMAIL_PROVIDER {
-            let stop = Arc::new(AtomicBool::new(false));
-            let provider = sample_provider(&info.id, stop.clone());
-            return self.inner.spawn_worker(&info.id, provider, stop, true);
+        match info.provider.as_str() {
+            SAMPLE_PROVIDER => {
+                let stop = Arc::new(AtomicBool::new(false));
+                let provider = sample_provider(&info.id, stop.clone());
+                self.inner.spawn_worker(&info.id, provider, stop, true)
+            }
+            GMAIL_PROVIDER => {
+                let credential =
+                    self.load_saved_credential(info, |inner| inner.load_credential(&info.id))?;
+                let stop = Arc::new(AtomicBool::new(false));
+                let provider =
+                    self.inner
+                        .build_gmail_provider(&info.id, &credential, stop.clone())?;
+                self.inner.spawn_worker(&info.id, provider, stop, false)
+            }
+            IMAP_PROVIDER => {
+                let credential =
+                    self.load_saved_credential(info, |inner| inner.load_imap_credential(&info.id))?;
+                let stop = Arc::new(AtomicBool::new(false));
+                let provider = self.inner.build_imap_provider(&credential, stop.clone())?;
+                self.inner.spawn_worker(&info.id, provider, stop, false)
+            }
+            _ => Err(ServiceError::UnknownProvider),
         }
-        let credential = match self.inner.load_credential(&info.id) {
-            Ok(Some(credential)) => credential,
+    }
+
+    /// Missing or unreadable credentials need reconnection, while a temporary
+    /// read error keeps the credential and the connected state.
+    fn load_saved_credential<T>(
+        &self,
+        info: &AccountInfo,
+        load: impl FnOnce(&Inner) -> Result<Option<T>, VaultError>,
+    ) -> Result<T, ServiceError> {
+        match load(&self.inner) {
+            Ok(Some(value)) => Ok(value),
             // A read error may be temporary: the credential stays.
-            Err(error @ VaultError::Io(_)) => return Err(map_vault(error)),
+            Err(error @ VaultError::Io(_)) => Err(map_vault(error)),
             missing => {
                 self.mark_needs_reconnect(info)?;
-                return Err(missing
+                Err(missing
                     .err()
-                    .map_or(ServiceError::CredentialUnreadable, map_vault));
+                    .map_or(ServiceError::CredentialUnreadable, map_vault))
             }
-        };
-        let stop = Arc::new(AtomicBool::new(false));
-        let provider = self
-            .inner
-            .build_gmail_provider(&info.id, &credential, stop.clone())?;
-        self.inner.spawn_worker(&info.id, provider, stop, false)
+        }
     }
 
     fn account_info(&self, account: &str) -> Result<AccountInfo, ServiceError> {
@@ -845,6 +1121,20 @@ impl Inner {
         self.vault.delete(account)
     }
 
+    fn save_imap_credential(
+        &self,
+        account: &str,
+        credential: &ImapCredential,
+    ) -> Result<(), VaultError> {
+        let _guard = self.vault_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.vault.save_imap(account, credential)
+    }
+
+    fn load_imap_credential(&self, account: &str) -> Result<Option<ImapCredential>, VaultError> {
+        let _guard = self.vault_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.vault.load_imap(account)
+    }
+
     fn build_gmail_provider(
         self: &Arc<Self>,
         account: &str,
@@ -878,9 +1168,21 @@ impl Inner {
         }))
     }
 
-    fn next_request_id(&self) -> String {
+    fn build_imap_provider(
+        &self,
+        credential: &ImapCredential,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Box<dyn MailProvider>, ServiceError> {
+        let provider = self.imap_connector.provider(credential)?;
+        Ok(Box::new(ControlledProvider {
+            inner: provider,
+            stop,
+        }))
+    }
+
+    fn next_request_id(&self, provider: &str) -> String {
         let n = self.request_counter.fetch_add(1, Ordering::SeqCst);
-        format!("gmail-connect-{}-{n}", now_ms())
+        format!("{provider}-connect-{}-{n}", now_ms())
     }
 
     fn has_worker(&self, account: &str) -> bool {
@@ -1128,6 +1430,93 @@ fn round(
     };
     *failures = 0;
     next
+}
+
+fn ensure_known_provider(provider: &str) -> Result<(), ServiceError> {
+    match provider {
+        SAMPLE_PROVIDER | GMAIL_PROVIDER | IMAP_PROVIDER => Ok(()),
+        _ => Err(ServiceError::UnknownProvider),
+    }
+}
+
+fn validate_imap_address(raw: &str) -> Result<String, ServiceError> {
+    if raw.is_empty() || raw.len() > 254 || raw.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(ServiceError::Invalid);
+    }
+    let mut parts = raw.split('@');
+    let local = parts.next().unwrap_or("");
+    let domain = parts.next().unwrap_or("");
+    if local.is_empty() || domain.is_empty() || parts.next().is_some() {
+        return Err(ServiceError::Invalid);
+    }
+    Ok(raw.to_lowercase())
+}
+
+fn normalize_imap_host(raw: &str) -> Result<String, ServiceError> {
+    if raw.chars().any(char::is_control) {
+        return Err(ServiceError::Invalid);
+    }
+    let trimmed = raw.trim();
+    let mut host = trimmed.to_lowercase();
+    if let Some(stripped) = host.strip_suffix('.') {
+        host = stripped.to_string();
+    }
+    if host.is_empty()
+        || host.len() > 253
+        || host.chars().any(|c| c.is_whitespace() || c.is_control())
+        || host.contains("://")
+        || host.contains('/')
+        || host.contains('\\')
+        || host.contains(':')
+        || host.contains('@')
+    {
+        return Err(ServiceError::Invalid);
+    }
+    let valid_labels = host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    });
+    if !valid_labels {
+        return Err(ServiceError::Invalid);
+    }
+    Ok(host)
+}
+
+fn valid_imap_field(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max
+        && !value.bytes().any(|byte| matches!(byte, b'\r' | b'\n' | 0))
+}
+
+fn matches_host_domain(host: &str, domain: &str) -> bool {
+    host == domain
+        || host
+            .strip_suffix(domain)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+fn is_google_imap_host(host: &str) -> bool {
+    ["gmail.com", "googlemail.com"]
+        .iter()
+        .any(|domain| matches_host_domain(host, domain))
+}
+
+fn is_outlook_imap_host(host: &str) -> bool {
+    [
+        "outlook.com",
+        "office365.com",
+        "hotmail.com",
+        "live.com",
+        "office.com",
+    ]
+    .iter()
+    .any(|domain| matches_host_domain(host, domain))
 }
 
 pub(crate) fn map_engine(error: EngineError) -> ServiceError {

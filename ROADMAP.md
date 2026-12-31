@@ -23,11 +23,11 @@ Las versiones son objetivos de planificación. No se ha publicado una versión f
 | MH-P16 | [Aplicación de escritorio](docs/adr/0003-aplicacion-de-escritorio.md) y [acceso a Gmail](docs/13-gmail/README.md) | Decisión condicionada y borrador |
 | MH-P17 | [Motor en Rust](crates/engine/src/lib.rs) y [prototipo de escritorio](apps/desktop/src/main.rs) | Recuperación, actualización y desinstalación probadas en Windows. Falta la firma |
 | MH-P18 | [Conexión con Gmail de solo lectura](crates/service/src/lib.rs) y sus pantallas | Una cuenta real conecta, lee sus mensajes y se desconecta. Falta probar varias cuentas y un buzón grande |
-| MH-P19 | Conexión IMAP de solo lectura | Siguiente paquete |
+| MH-P19 | [Conexión IMAP de solo lectura](docs/14-imap/README.md) y sus pantallas | Conector y ventana terminados. Probados solo con un servidor simulado. Falta probar con una cuenta real |
 
 ## Próxima tarea
 
-Añadir cuentas IMAP de solo lectura con un servidor simulado. Outlook irá después, porque exige registrar una aplicación en Microsoft.
+Probar el conector IMAP con una cuenta real en Windows. Después sigue Outlook, que exige registrar una aplicación en Microsoft.
 
 Queda pendiente probar varias cuentas reales de Gmail a la vez y un buzón grande, y comprobar un paquete MSIX cuando esté disponible la cuenta de Microsoft Store.
 

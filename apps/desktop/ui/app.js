@@ -16,6 +16,17 @@ const causes = {
   revoked: 'El acceso ha caducado. Conecta de nuevo la cuenta.', user: 'Detenido a petición tuya.',
   'api-disabled': 'La API de Gmail no está activada en tu proyecto de Google. Actívala, espera unos minutos y pulsa Reanudar.'
 }
+const genericCauses = {
+  quota: causes.quota, interrupted: causes.interrupted, storage: causes.storage,
+  'cursor-expired': causes['cursor-expired'], malformed: causes.malformed,
+  'cursor-cycle': causes['cursor-cycle'], revoked: causes.revoked, user: causes.user
+}
+const imapCauses = {
+  quota: 'El servidor ha pedido esperar. MailHerd seguirá solo.', interrupted: 'La lectura se ha interrumpido.',
+  storage: 'No se ha podido guardar en el disco.', 'cursor-expired': 'El recorrido ha caducado y vuelve a empezar.',
+  malformed: 'El servidor ha enviado una respuesta no válida.', 'cursor-cycle': 'El servidor repite las mismas páginas.',
+  revoked: 'El acceso ha caducado. Conecta de nuevo la cuenta.', user: 'Detenido a petición tuya.'
+}
 const kept = ' Google puede conservar el permiso nuevo. Quítalo en los permisos de tu cuenta de Google.'
 const errors = {
   denied: 'La cuenta no está conectada.', changed: 'El estado ha cambiado. Inténtalo de nuevo.',
@@ -42,6 +53,44 @@ const errors = {
   malformed: 'Google ha enviado una respuesta no válida.',
   'api-disabled': 'Activa la API de Gmail en tu proyecto de Google, espera unos minutos e inténtalo de nuevo.'
 }
+const commonErrors = {
+  denied: 'La cuenta no está conectada.', changed: 'El estado ha cambiado. Inténtalo de nuevo.',
+  storage: 'No se ha podido acceder a los datos locales.',
+  unreadable: 'No se ha podido leer el acceso guardado. Conecta de nuevo la cuenta.',
+  unsupported: 'Esta versión solo puede conectar cuentas en Windows.',
+  'authorization-in-progress': 'Ya hay una conexión en marcha.',
+  cancelled: 'Conexión cancelada.', 'timed-out': 'La conexión ha tardado demasiado. Inténtalo de nuevo.',
+  'account-exists': 'Esa cuenta ya está conectada.', 'unknown-account': 'Esa cuenta ya no está en MailHerd.',
+  interrupted: 'La conexión se ha interrumpido. Inténtalo de nuevo.',
+  quota: 'El servidor ha pedido esperar. Inténtalo dentro de unos minutos.',
+  revoked: 'El acceso ha caducado. Conecta de nuevo la cuenta.',
+  malformed: 'El servidor ha enviado una respuesta no válida.',
+  'unknown-provider': 'MailHerd no reconoce el tipo de esta cuenta. No se ha cambiado nada.',
+  invalid: 'Revisa los datos e inténtalo de nuevo.'
+}
+const imapErrors = {
+  ...commonErrors,
+  unreadable: 'No se ha podido leer la contraseña guardada. Conecta de nuevo la cuenta.',
+  unsupported: 'Esta versión solo puede conectar cuentas de IMAP en Windows.',
+  interrupted: 'No se ha podido hablar con el servidor. Comprueba la conexión a internet.',
+  quota: 'El servidor ha pedido esperar. Inténtalo dentro de unos minutos.',
+  revoked: 'El servidor ha rechazado el acceso. Conecta de nuevo la cuenta.',
+  malformed: 'El servidor ha enviado una respuesta no válida.',
+  'address-mismatch': 'La dirección o el servidor no son los de esa cuenta. No se ha cambiado nada.',
+  'address-mismatch-kept': 'La dirección o el servidor no son los de esa cuenta. No se ha cambiado nada.',
+  certificate: 'El certificado del servidor no es válido o no coincide con su nombre.',
+  unreachable: 'No se ha podido conectar con el servidor. Revisa el nombre y la conexión a internet.',
+  'login-rejected': 'El servidor ha rechazado el usuario o la contraseña.',
+  'not-read-only': 'El servidor no ha abierto la carpeta en solo lectura. No se ha conectado nada.',
+  'unsupported-server': 'Este servidor no permite conectar la cuenta como MailHerd necesita.',
+  'use-gmail': 'Las cuentas de Gmail tienen su propia conexión. Usa Añadir cuenta de Gmail.',
+  'use-outlook': 'Las cuentas de Outlook tendrán su propia conexión más adelante. Todavía no se pueden conectar.'
+}
+const errorText = (provider, code) => {
+  const key = String(code)
+  const map = provider === 'gmail' ? errors : provider === 'imap' ? imapErrors : commonErrors
+  return map[key] ?? commonErrors[key] ?? 'Se ha producido un error inesperado.'
+}
 const accepted = 'Google ha aceptado retirar el permiso, aunque puede tardar unos minutos en aplicarlo.'
 const reasons = {
   interrupted: 'No ha respondido a tiempo.', unreadable: 'No se ha podido leer el acceso guardado.',
@@ -54,23 +103,42 @@ const questions = {
   delete_data: ['¿Borrar esta cuenta de MailHerd?', 'Se borrarán su acceso y sus inventarios de este equipo. Tu correo no cambia.', 'Borrar'],
   remove_samples: ['¿Quitar las cuentas de ejemplo?', 'Se borrarán sus inventarios inventados. Tus cuentas de Gmail no cambian.', 'Quitar']
 }
+const imapQuestions = {
+  disconnect: ['¿Desconectar esta cuenta?', 'MailHerd dejará de leerla y borrará la contraseña de este equipo. No puede anularla en tu proveedor. Se conserva el último inventario completo, si lo hay.', 'Desconectar'],
+  delete_data: ['¿Borrar esta cuenta de MailHerd?', 'Se borrarán la contraseña y los inventarios de este equipo. Tu correo no cambia.', 'Borrar']
+}
 const button = (label, command, account, style = '', page = '') =>
   '<button class="btn ' + style + '" data-command="' + command + '"' + (account ? ' data-account="' + esc(account) + '"' : '') +
   (page ? ' data-page="' + page + '"' : '') + '>' + label + '</button>'
 
 const isGmail = account => account.provider === 'gmail'
+const isImap = account => account.provider === 'imap'
+const parseImapAccount = id => {
+  const raw = String(id).replace(/^imap:/, '')
+  const at = raw.indexOf(':')
+  return at < 0 ? null : { host: raw.slice(0, at), address: raw.slice(at + 1) }
+}
 const active = report => ['pending', 'partial', 'waiting'].includes(report.status) && report.cutoff
 
 function actions({ account, report }) {
   const list = []
+  const gmail = isGmail(account)
+  const imap = isImap(account)
+  const sample = account.provider === 'synthetic'
+  if (!gmail && !imap && !sample) return ''
   if (active(report)) list.push(button('Pausar', 'pause', account.id))
   else if (account.state === 'connected') {
     list.push(report.status === 'paused' ? button('Reanudar', 'resume', account.id, 'primary')
       : button(report.complete ? 'Repetir inventario' : 'Empezar inventario', 'start', account.id))
   }
-  if (isGmail(account)) {
+  if (gmail) {
     if (report.cause === 'api-disabled') list.push(button('Abrir la API de Gmail', 'open_page', '', '', 'api'))
     if (account.state !== 'connected') list.push(button('Conectar de nuevo', 'add_gmail', account.id, 'primary'))
+    if (account.state !== 'disconnected') list.push(button('Desconectar', 'disconnect', account.id))
+    list.push(button('Borrar', 'delete_data', account.id))
+  }
+  if (imap) {
+    if (account.state !== 'connected') list.push(button('Conectar de nuevo', 'reconnect_imap', account.id, 'primary'))
     if (account.state !== 'disconnected') list.push(button('Desconectar', 'disconnect', account.id))
     list.push(button('Borrar', 'delete_data', account.id))
   }
@@ -88,10 +156,10 @@ function card(item) {
     : account.state === 'disconnected' ? ['Desconectada', ''] : ['Falta conectar', 'bad']
   // A run stopped by a disconnection has nothing new to say.
   const shownReport = account.state !== 'connected' && published ? published : report
-  const figures = [['Mensajes', shownReport.processed], ['Hilos', shownReport.threads], ['Sin leer', shownReport.unread],
+  const figures = [['Mensajes', shownReport.processed], ...(isImap(account) ? [] : [['Hilos', shownReport.threads]]), ['Sin leer', shownReport.unread],
     ['Leídos', shownReport.read], ['Tamaño estimado', size(shownReport.estimatedBytes)]]
   const notes = [
-    causes[report.cause],
+    (account.provider === 'gmail' ? causes : account.provider === 'imap' ? imapCauses : genericCauses)[report.cause],
     shownReport.missing && 'Tamaño desconocido en ' + number(shownReport.missing) + '.',
     shownReport.unknownRead && 'Estado de lectura desconocido en ' + number(shownReport.unknownRead) + '.',
     shownReport.excludedAfterCutoff && number(shownReport.excludedAfterCutoff) + ' posteriores a la fecha de corte, sin incluir.',
@@ -117,29 +185,61 @@ const guide = '<section class="card pad connect"><h2>Añadir una cuenta de Gmail
   '<p>MailHerd verá remitentes, fechas, etiquetas y tamaños. No pide permiso para leer el contenido ni para cambiar tu correo.</p>' +
   '<div class="row">' + button('Elegir archivo y conectar', 'add_gmail', '', 'primary') + button('Ahora no', 'hide_guide') + '</div></section>'
 const welcome = '<section class="start"><img src="brand/argos.svg" alt=""><h1>Tu correo. Tus reglas.</h1>' +
-  '<p>MailHerd hace un inventario de tu Gmail sin cambiar nada. Los datos se guardan solo en este equipo.</p><div class="row">' +
-  button('Añadir cuenta de Gmail', 'show_guide', '', 'primary') + button('Probar con cuentas de ejemplo', 'setup_sample') + '</div></section>'
+  '<p>MailHerd hace un inventario de tu correo sin cambiar nada. Los datos se guardan solo en este equipo.</p><div class="row">' +
+  button('Añadir cuenta de Gmail', 'show_guide', '', 'primary') + button('Añadir otra cuenta (IMAP)', 'show_imap') +
+  button('Probar con cuentas de ejemplo', 'setup_sample') + '</div></section>'
 
-function page({ items, authorizing }) {
-  const panel = authorizing ? connecting : guideOpen ? guide : ''
+function page({ items, authorizing, authorizingProvider }) {
+  const panel = authorizing ? (authorizingProvider === 'gmail' ? connecting : '') : guideOpen ? guide : ''
   if (!items.length) return panel || welcome
   const total = items.reduce((n, i) => n + i.report.processed, 0)
-  const samples = items.filter(i => !isGmail(i.account)).length
-  const names = [
-    items.length - samples && number(items.length - samples) + ' de Gmail', samples && number(samples) + ' de ejemplo'
-  ].filter(Boolean).join(' y ')
+  const gmail = items.filter(i => i.account.provider === 'gmail').length
+  const imap = items.filter(i => i.account.provider === 'imap').length
+  const samples = items.filter(i => i.account.provider === 'synthetic').length
+  const other = items.length - gmail - imap - samples
+  const parts = [
+    gmail && number(gmail) + ' de Gmail', imap && number(imap) + ' de IMAP',
+    samples && number(samples) + ' de ejemplo', other && number(other) + ' de otra cuenta'
+  ].filter(Boolean)
+  const names = parts.length > 1 ? parts.slice(0, -1).join(', ') + ' y ' + parts.at(-1) : parts[0] || ''
   return '<div class="title"><h1>Inventario</h1><p>Cuentas: ' + names + ' · ' + number(total) +
     ' mensajes · Solo lectura. Al cerrar la ventana, MailHerd sigue en la bandeja del sistema.</p><div class="row">' +
-    (panel ? '' : button('Añadir cuenta de Gmail', 'show_guide', '', 'primary')) +
+    (panel ? '' : button('Añadir cuenta de Gmail', 'show_guide', '', 'primary') + button('Añadir otra cuenta (IMAP)', 'show_imap')) +
     (samples ? button('Quitar cuentas de ejemplo', 'remove_samples') : '') + '</div></div>' + panel +
     '<div class="grid">' + items.map(card).join('') + '</div>'
 }
 
 let shown
 let guideOpen = false
+let overviewItems = []
+const imapDialog = document.querySelector('#imap')
+const imapForm = document.querySelector('#imap-form')
+const imapAddress = document.querySelector('#imap-address')
+const imapHost = document.querySelector('#imap-host')
+const imapPassword = document.querySelector('#imap-password')
+const imapUsername = document.querySelector('#imap-username')
+const imapError = document.querySelector('#imap-error')
+const imapWaiting = document.querySelector('#imap-waiting')
+const imapSubmit = document.querySelector('#imap-submit')
+const imapCancel = document.querySelector('#imap-cancel')
+let imapAccountId = null
+let imapBusy = false
+let imapAttempt = 0
+
+function accountProvider(id) {
+  const item = overviewItems.find(entry => entry.account.id === id)
+  if (item) return item.account.provider
+  const text = String(id)
+  if (text.startsWith('gmail:')) return 'gmail'
+  if (text.startsWith('imap:')) return 'imap'
+  return ''
+}
+
 async function refresh() {
   try {
-    const html = page(await invoke('overview'))
+    const data = await invoke('overview')
+    overviewItems = data.items
+    const html = page(data)
     if (html === shown) return
     // Keep keyboard focus on the same control when the page is redrawn.
     const { command, account, page: target } = document.activeElement?.dataset ?? {}
@@ -149,30 +249,141 @@ async function refresh() {
     ;(same.find(b => b.dataset.command === command && b.dataset.page === target) ?? (account && same[0]))?.focus?.()
   } catch (error) { fail(error) }
 }
-function fail(error) { say(errors[error] ?? 'Se ha producido un error inesperado.', String(error).endsWith('-kept')) }
+function fail(error, provider) {
+  const code = String(error)
+  say(errorText(provider, code), provider === 'gmail' && code.endsWith('-kept'))
+}
 function say(text, permissions) {
   toast.textContent = text
   if (permissions) toast.insertAdjacentHTML('beforeend', '<br>' + button('Abrir los permisos de Google', 'open_page', '', '', 'connections'))
 }
 
-function confirmed(command, account) {
-  const [title, text, accept] = questions[command]
+function questionsFor(command, provider) {
+  const map = provider === 'imap' ? imapQuestions : questions
+  return map[command]
+}
+function confirmed(command, account, provider) {
+  const [title, text, accept] = questionsFor(command, provider)
+  const label = !account ? '' : provider === 'imap' ? parseImapAccount(account)?.address ?? '' : account.replace(/^gmail:/, '')
   dialog.querySelector('h2').textContent = title
-  dialog.querySelector('#confirm-text').textContent = (account ? account.replace(/^gmail:/, '') + '. ' : '') + text
+  dialog.querySelector('#confirm-text').textContent = (account && label ? label + '. ' : '') + text
   dialog.querySelector('[value=yes]').textContent = accept
   dialog.returnValue = ''
   dialog.showModal()
   return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'yes'), { once: true }))
 }
+
+function setImapFieldsDisabled(disabled) {
+  for (const input of [imapAddress, imapHost, imapPassword, imapUsername]) input.disabled = disabled
+  imapSubmit.disabled = disabled
+}
+function setImapBusy(busy) {
+  imapBusy = busy
+  setImapFieldsDisabled(busy)
+  imapWaiting.hidden = !busy
+}
+function openImap(account) {
+  toast.textContent = ''
+  imapAttempt++
+  imapAccountId = account || null
+  imapError.textContent = ''
+  imapPassword.value = ''
+  imapUsername.value = ''
+  const parsed = account ? parseImapAccount(account) : null
+  imapAddress.value = parsed ? parsed.address : ''
+  imapHost.value = parsed ? parsed.host : ''
+  imapAddress.readOnly = Boolean(account)
+  imapHost.readOnly = Boolean(account)
+  imapDialog.querySelector('h2').textContent = account ? 'Conectar de nuevo la cuenta IMAP' : 'Añadir cuenta IMAP'
+  // The user name is not kept after disconnecting, so it is offered again.
+  imapDialog.querySelector('details').open = Boolean(account)
+  setImapBusy(false)
+  imapDialog.showModal()
+  ;(account ? imapPassword : imapAddress).focus()
+}
+function closeImap() {
+  imapAttempt++
+  imapBusy = false
+  imapAccountId = null
+  imapPassword.value = ''
+  imapUsername.value = ''
+  imapAddress.value = ''
+  imapHost.value = ''
+  imapAddress.readOnly = false
+  imapHost.readOnly = false
+  imapError.textContent = ''
+  imapWaiting.hidden = true
+  setImapFieldsDisabled(false)
+  if (imapDialog.open) imapDialog.close()
+}
+function cancelImap() {
+  const wasBusy = imapBusy
+  closeImap()
+  // One connection at a time: the same command cancels Gmail and IMAP.
+  if (wasBusy) invoke('cancel_gmail').catch(error => fail(error, 'imap'))
+}
+imapDialog.addEventListener('cancel', event => {
+  event.preventDefault()
+  cancelImap()
+})
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !imapDialog.open) return
+  event.preventDefault()
+  cancelImap()
+})
+imapDialog.addEventListener('close', () => { imapPassword.value = '' })
+imapCancel.addEventListener('click', cancelImap)
+imapForm.addEventListener('submit', async event => {
+  event.preventDefault()
+  if (imapBusy) return
+  imapError.textContent = ''
+  const attempt = ++imapAttempt
+  const account = imapAccountId
+  setImapBusy(true)
+  try {
+    const pending = invoke('add_imap', {
+      address: imapAddress.value.trim(),
+      host: imapHost.value.trim(),
+      username: imapUsername.value || null,
+      password: imapPassword.value,
+      account
+    })
+    imapPassword.value = ''
+    await pending
+    if (attempt !== imapAttempt) {
+      // Cancelling came too late: the account is there and must not surprise.
+      say('La cuenta ya se había conectado antes de cancelar. Si no la quieres, pulsa Desconectar o Borrar.')
+      await refresh()
+      return
+    }
+    closeImap()
+    say('Cuenta conectada. El inventario ha empezado.')
+    await refresh()
+  } catch (error) {
+    imapPassword.value = ''
+    if (attempt !== imapAttempt) return
+    setImapBusy(false)
+    imapError.textContent = errorText('imap', error)
+    imapPassword.focus()
+  }
+})
+
 async function run(command, account, target) {
   if (command === 'show_guide' || command === 'hide_guide') { guideOpen = command === 'show_guide'; return }
-  if (questions[command] && !await confirmed(command, account)) return
+  if (command === 'show_imap') { openImap(); return }
+  if (command === 'reconnect_imap') { openImap(account); return }
+  const provider = command === 'add_gmail' ? 'gmail' : account ? accountProvider(account) : ''
+  if (questionsFor(command, provider) && !await confirmed(command, account, provider)) return
   const args = { ...(account && { account }), ...(target && { page: target }), ...(command === 'start' && { request: crypto.randomUUID() }) }
   const result = await invoke(command, args)
   if (command === 'add_gmail' && result) { guideOpen = false; say('Cuenta conectada. El inventario ha empezado.') }
-  if (command === 'disconnect') say('Cuenta desconectada. ' + (result.revoked ? accepted : [stillLive, reasons[result.cause]].filter(Boolean).join(' ')), true)
+  if (command === 'disconnect') {
+    if (result.provider === 'imap') say('Cuenta desconectada. La contraseña se ha borrado de este equipo. Si era una contraseña de aplicación, anúlala también en tu proveedor.')
+    else say('Cuenta desconectada. ' + (result.revoked ? accepted : [stillLive, reasons[result.cause]].filter(Boolean).join(' ')), true)
+  }
   if (command === 'delete_data') {
-    say(result ? 'Cuenta borrada. ' + accepted : result === false ? 'Cuenta borrada. ' + stillLive
+    if (provider === 'imap') say('Cuenta borrada. La contraseña se ha borrado de este equipo. Si era una contraseña de aplicación, anúlala también en tu proveedor.')
+    else say(result ? 'Cuenta borrada. ' + accepted : result === false ? 'Cuenta borrada. ' + stillLive
       : 'Cuenta borrada. Si no lo has hecho ya, revisa los permisos de tu cuenta de Google.', true)
   }
 }
@@ -182,7 +393,8 @@ document.addEventListener('click', async event => {
   if (!target) return
   toast.textContent = ''
   const { command, account, page: opened } = target.dataset
-  try { await run(command, account, opened) } catch (error) { fail(error) }
+  const provider = command === 'add_gmail' || command === 'cancel_gmail' ? 'gmail' : account ? accountProvider(account) : ''
+  try { await run(command, account, opened) } catch (error) { fail(error, provider) }
   await refresh()
 })
 const scheme = matchMedia('(prefers-color-scheme: dark)')

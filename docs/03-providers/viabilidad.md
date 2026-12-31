@@ -1,6 +1,6 @@
 # MH-P05 · Viabilidad del inventario de correo
 
-Revisión documental del 29 de diciembre de 2026. Alcance de [MH-P02](../01-product/requisitos.md) y su [protocolo de aceptación](../01-product/aceptacion.md). Las operaciones descritas son candidatas para simulación. Después se implementó un conector de solo lectura para Gmail; Outlook e IMAP no tienen conector. Esta revisión no incluye mediciones remotas ni cuentas verificadas.
+Revisión documental del 29 de diciembre de 2026. Alcance de [MH-P02](../01-product/requisitos.md) y su [protocolo de aceptación](../01-product/aceptacion.md). Las operaciones descritas son candidatas para simulación. Después se implementaron conectores de solo lectura para Gmail e IMAP; IMAP solo se ha probado con un servidor simulado. Outlook no tiene conector. Esta revisión no incluye mediciones remotas ni cuentas verificadas.
 
 ## Conclusión para el primer hito
 
@@ -59,6 +59,8 @@ Fuentes de Google · [permisos](https://developers.google.com/workspace/gmail/ap
 Fuentes de Microsoft · [listado y permisos](https://learn.microsoft.com/en-us/graph/api/user-list-messages?view=graph-rest-1.0) · [campos](https://learn.microsoft.com/en-us/graph/api/resources/message?view=graph-rest-1.0) · [identidad](https://learn.microsoft.com/en-us/graph/outlook-immutable-id) · [carpetas](https://learn.microsoft.com/en-us/graph/api/user-list-mailfolders?view=graph-rest-1.0) · [delta](https://learn.microsoft.com/en-us/graph/api/message-delta?view=graph-rest-1.0) · [recuperación](https://learn.microsoft.com/en-us/graph/delta-query-overview) · [límites](https://learn.microsoft.com/en-us/graph/throttling-limits#outlook-service-limits) · [reintentos](https://learn.microsoft.com/en-us/graph/throttling) · [suscripciones](https://learn.microsoft.com/en-us/graph/api/resources/subscription?view=graph-rest-1.0).
 
 ## IMAP · acotar el alcance a cada carpeta
+
+El conector actual sigue esta lista con un servidor simulado; falta una prueba con una cuenta real.
 
 1. Validar TLS y la identidad del servidor antes de autenticar. Consultar CAPABILITY tras autenticar y descubrir carpetas con LIST. Si existen atributos de uso especial, evitar sumar una vista agregada junto con las carpetas que representa. No inferir el rol por el nombre traducido.
 2. Abrir la carpeta mediante `EXAMINE` y comprobar el estado de solo lectura. Esto protege la sesión seleccionada, aunque las credenciales podrían autorizar escrituras. Exigir además una lista explícita de operaciones permitidas. Si la sesión no es de solo lectura, detener el recorrido.

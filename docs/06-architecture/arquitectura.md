@@ -1,6 +1,6 @@
 # MH-P08 · Arquitectura del inventario
 
-Propuesta de diseño para la primera prueba de concepto. El recorrido debía funcionar con una cuenta ficticia, un conector simulado y un cliente local. Hoy el [motor](../../crates/engine/src/lib.rs) y la [aplicación de escritorio](../../apps/desktop/src/main.rs) siguen este diseño, y el conector de Gmail de solo lectura está implementado. Outlook e IMAP no tienen conector.
+Propuesta de diseño para la primera prueba de concepto. El recorrido debía funcionar con una cuenta ficticia, un conector simulado y un cliente local. Hoy el [motor](../../crates/engine/src/lib.rs) y la [aplicación de escritorio](../../apps/desktop/src/main.rs) siguen este diseño. Los conectores de Gmail e IMAP de solo lectura están implementados; IMAP solo se ha probado con un servidor simulado. Outlook no tiene conector.
 
 - [Contratos de módulos y datos](contratos.md)
 - [Ejecución, recuperación y pruebas](sincronizacion.md)
@@ -17,11 +17,11 @@ El [ADR 0003](../adr/0003-aplicacion-de-escritorio.md) sitúa esta arquitectura 
 
 | Parte | Responsabilidad | No puede |
 | --- | --- | --- |
-| Interfaz | Mostrar informes y pedir operaciones de una lista cerrada | Recibir credenciales o cursores, abrir archivos o usar la red |
+| Interfaz | Mostrar informes y pedir operaciones de una lista cerrada | Guardar credenciales o cursores, abrir archivos o usar la red |
 | Aplicación | Ventana, bandeja, permisos de la interfaz y arranque | Decidir sobre datos o autorización |
 | Motor | Cuentas, trabajos, confirmación de lotes, informes y persistencia | Depender de la ventana o de Tauri |
 
-El actor es el usuario de la sesión del sistema operativo. Cada cuenta de correo guarda su propia [configuración de Google](../13-gmail/README.md). Varias cuentas pueden compartir la misma sin compartir autorización ni datos.
+El actor es el usuario de la sesión del sistema operativo. Cada cuenta de correo guarda su propia configuración de acceso: [Google](../13-gmail/README.md) o una [contraseña IMAP](../14-imap/README.md) protegida. Varias cuentas pueden compartir la misma sin compartir autorización ni datos.
 
 ## Dependencias
 

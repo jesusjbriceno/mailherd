@@ -26,17 +26,18 @@ Ordenar años de correo suele obligarte a dar acceso a todos tus mensajes a un s
 | Inventario por cuenta: mensajes, hilos, leídos y sin leer, tamaño estimado y remitentes principales | Disponible |
 | Cuentas de ejemplo con datos inventados, para probar la aplicación sin conectar nada | Disponible |
 | Gmail de solo lectura, con un acceso separado para cada cuenta | Disponible en Windows. Probado con una cuenta real de 855 mensajes. Falta probar varias cuentas reales a la vez y buzones grandes |
+| IMAP de solo lectura, con contraseña de aplicación | Construido, sin demostrar todavía. Probado solo con un servidor simulado; su ventana no se ha ejecutado en Windows ni se ha usado una cuenta real |
 | Pausar, cerrar o sufrir un apagón y continuar después | Disponible |
 | Inventarios cifrados y credenciales protegidas | Disponible en Windows |
-| IMAP y Outlook | Previsto. IMAP será el primero |
+| Outlook | Previsto |
 | Reglas, limpieza reversible y agentes | Previsto. Solo hay simulaciones locales con datos sintéticos |
 | macOS y Linux | Previsto. El motor se prueba en ellos, pero aún no se pueden conectar cuentas reales |
 
 ## Privacidad desde el diseño
 
 - MailHerd solo pide a Google `gmail.metadata`. No puede leer el cuerpo de los mensajes ni cambiar tu correo, y no solicita los asuntos.
-- El inventario se guarda en tu equipo, cifrado con SQLCipher. Windows protege la clave y las credenciales de Gmail para tu usuario.
-- Tú creas tu propio acceso de Google, así que no pasa por un servicio compartido de MailHerd. La [guía de Gmail](docs/13-gmail/README.md) explica cada paso.
+- El inventario se guarda en tu equipo, cifrado con SQLCipher. Windows protege la clave, las credenciales de Gmail y la contraseña de IMAP para tu usuario.
+- Tú creas tu propio acceso de Google, así que no pasa por un servicio compartido de MailHerd. La [guía de Gmail](docs/13-gmail/README.md) explica cada paso. La [guía de IMAP](docs/14-imap/README.md) explica cómo añadir una cuenta IMAP con una contraseña de aplicación. Una contraseña IMAP da acceso a todo el buzón aunque MailHerd solo lea, así que usa una contraseña de aplicación que puedas anular.
 - Esto no te protege de un programa malicioso que ya se ejecute con tu usuario. El [modelo de amenazas](docs/04-security/amenazas.md) describe los límites. No se ha hecho una auditoría de seguridad independiente.
 
 ## Compilar y probar
@@ -68,6 +69,7 @@ La comprobación de la documentación y los laboratorios de diseño necesitan No
 | [apps/desktop](apps/desktop/src/main.rs) | Aplicación Tauri y su ventana |
 | [crates/service](crates/service/src/lib.rs) | Cuentas, permisos y un hilo de lectura por cuenta |
 | [crates/gmail](crates/gmail/src/lib.rs) | Conector de Gmail de solo lectura y autorización |
+| [crates/imap](crates/imap/src/lib.rs) | Conector IMAP de solo lectura, probado con un servidor simulado |
 | [crates/engine](crates/engine/src/lib.rs) | Inventario reanudable sobre SQLite |
 | [crates/vault](crates/vault/src/lib.rs) | Credenciales protegidas por el sistema operativo |
 | [tools/bench](docs/12-poc/README.md) | Laboratorios sintéticos para diseñar el inventario, las reglas y los agentes |

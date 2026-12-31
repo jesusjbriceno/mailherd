@@ -19,14 +19,16 @@ Para retomar el proyecto, lee en orden estos documentos.
 15. [Especificación ejecutable](12-poc/README.md) detalla las pruebas del inventario de solo lectura.
 16. [Aplicación de escritorio](adr/0003-aplicacion-de-escritorio.md) explica por qué se eligen Rust y Tauri y qué falta por demostrar.
 17. [Conectar Gmail](13-gmail/README.md) es la guía para habilitar cada cuenta.
-18. [Hoja de ruta](../ROADMAP.md) identifica la siguiente entrega.
-19. [Instrucciones para agentes](../AGENTS.md) recoge las reglas de trabajo y verificación.
+18. [Conectar IMAP](14-imap/README.md) es la guía para añadir una cuenta IMAP.
+19. [Hoja de ruta](../ROADMAP.md) identifica la siguiente entrega.
+20. [Instrucciones para agentes](../AGENTS.md) recoge las reglas de trabajo y verificación.
 
 ## Código
 
 - [apps/desktop](../apps/desktop/src/main.rs): aplicación Tauri con ventana y bandeja del sistema.
 - [crates/service](../crates/service/src/lib.rs): cuentas, permisos y un hilo de lectura por cuenta.
 - [crates/gmail](../crates/gmail/src/lib.rs): conector de Gmail de solo lectura y autorización OAuth.
+- [crates/imap](../crates/imap/src/lib.rs): conector IMAP de solo lectura, probado con un servidor simulado.
 - [crates/engine](../crates/engine/src/lib.rs): inventario reanudable sobre SQLite.
 - [crates/vault](../crates/vault/src/lib.rs): credenciales y clave del inventario protegidas por el sistema operativo.
 

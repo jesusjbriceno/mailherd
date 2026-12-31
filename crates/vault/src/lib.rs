@@ -18,6 +18,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use zeroize::Zeroize;
 
 const FILE_VERSION: u32 = 1;
+const IMAP_FILE_VERSION: u32 = 1;
+const IMAP_KIND: &str = "imap";
 pub const DATABASE_KEY_FILE: &str = "database.key";
 const DATABASE_KEY_ENTROPY: &[u8] = b"mailherd.database-key.v1";
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
@@ -158,6 +160,25 @@ impl fmt::Debug for Credential {
     }
 }
 
+/// IMAP account credential (S7, S9). Its Debug never shows host, user or
+/// password; the password is zeroized on drop.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ImapCredential {
+    pub host: String,
+    pub username: String,
+    pub password: Secret,
+}
+
+impl fmt::Debug for ImapCredential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImapCredential")
+            .field("host", &"<redacted>")
+            .field("username", &"<redacted>")
+            .field("password", &self.password)
+            .finish()
+    }
+}
+
 pub struct Vault {
     dir: PathBuf,
     protector: Box<dyn Protector>,
@@ -185,6 +206,24 @@ impl Drop for StoredCredential {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+struct StoredImapCredential {
+    version: u32,
+    kind: String,
+    host: String,
+    username: String,
+    password: String,
+}
+
+impl Drop for StoredImapCredential {
+    fn drop(&mut self) {
+        self.kind.zeroize();
+        self.host.zeroize();
+        self.username.zeroize();
+        self.password.zeroize();
+    }
+}
+
 impl Vault {
     pub fn new(dir: impl Into<PathBuf>) -> Vault {
         let dir = dir.into();
@@ -204,6 +243,27 @@ impl Vault {
             client_id: credential.client_id.clone(),
             client_secret: credential.client_secret.expose_secret().to_string(),
             refresh_token: credential.refresh_token.expose_secret().to_string(),
+        };
+        let mut plaintext = serde_json::to_vec(&stored).map_err(|_| VaultError::Protect)?;
+        let protected = self.protector.protect(&plaintext, account_id.as_bytes());
+        plaintext.zeroize();
+        drop(stored);
+        let protected = protected?;
+
+        self.write_atomic(&self.path_for(account_id), &protected)
+    }
+
+    pub fn save_imap(
+        &self,
+        account_id: &str,
+        credential: &ImapCredential,
+    ) -> Result<(), VaultError> {
+        let stored = StoredImapCredential {
+            version: IMAP_FILE_VERSION,
+            kind: IMAP_KIND.to_string(),
+            host: credential.host.clone(),
+            username: credential.username.clone(),
+            password: credential.password.expose_secret().to_string(),
         };
         let mut plaintext = serde_json::to_vec(&stored).map_err(|_| VaultError::Protect)?;
         let protected = self.protector.protect(&plaintext, account_id.as_bytes());
@@ -249,6 +309,21 @@ impl Vault {
         parsed.map(Some)
     }
 
+    pub fn load_imap(&self, account_id: &str) -> Result<Option<ImapCredential>, VaultError> {
+        let path = self.path_for(account_id);
+        let protected = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let mut plaintext = self
+            .protector
+            .unprotect(&protected, account_id.as_bytes())?;
+        let parsed = parse_imap_credential(&plaintext);
+        plaintext.zeroize();
+        parsed.map(Some)
+    }
+
     pub fn delete(&self, account_id: &str) -> Result<(), VaultError> {
         match fs::remove_file(self.path_for(account_id)) {
             Ok(()) => Ok(()),
@@ -289,6 +364,10 @@ impl Vault {
             }
         }
         Ok(())
+    }
+
+    pub fn credentials_supported(&self) -> bool {
+        self.protector.is_supported()
     }
 
     pub fn database_keys_supported(&self) -> bool {
@@ -350,6 +429,24 @@ fn parse_credential(plaintext: &[u8]) -> Result<Credential, VaultError> {
         client_id: std::mem::take(&mut stored.client_id),
         client_secret: Secret::new(std::mem::take(&mut stored.client_secret)),
         refresh_token: Secret::new(std::mem::take(&mut stored.refresh_token)),
+    })
+}
+
+fn parse_imap_credential(plaintext: &[u8]) -> Result<ImapCredential, VaultError> {
+    let mut stored: StoredImapCredential =
+        serde_json::from_slice(plaintext).map_err(|_| VaultError::Unreadable)?;
+    if stored.version != IMAP_FILE_VERSION
+        || stored.kind != IMAP_KIND
+        || stored.host.is_empty()
+        || stored.username.is_empty()
+        || stored.password.is_empty()
+    {
+        return Err(VaultError::Unreadable);
+    }
+    Ok(ImapCredential {
+        host: std::mem::take(&mut stored.host),
+        username: std::mem::take(&mut stored.username),
+        password: Secret::new(std::mem::take(&mut stored.password)),
     })
 }
 

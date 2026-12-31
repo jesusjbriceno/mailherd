@@ -2219,3 +2219,1319 @@ fn cancelling_while_another_change_finishes_connects_nothing() {
     assert_eq!(connector.revoke_calls().len(), 1);
     assert!(service.overview().expect("overview").is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// T2 / S7, S9: IMAP accounts, credentials and service operations.
+// ---------------------------------------------------------------------------
+
+struct RevokedProvider;
+
+impl MailProvider for RevokedProvider {
+    fn list_page(&mut self, _cursor: Option<&str>, _limit: usize) -> Result<Page, ProviderError> {
+        Err(ProviderError::Revoked)
+    }
+
+    fn get_metadata(&mut self, _id: &str) -> Result<Metadata, ProviderError> {
+        Err(ProviderError::Revoked)
+    }
+}
+
+struct ImapState {
+    check_calls: usize,
+    check_credentials: Vec<ImapCredential>,
+    check_result: Result<(), ServiceError>,
+    check_started: Option<Sender<()>>,
+    check_hold: Option<Receiver<()>>,
+    plans: HashMap<String, Arc<Plan>>,
+    revoked_passwords: std::collections::HashSet<String>,
+    provider_credentials: Vec<ImapCredential>,
+}
+
+struct FakeImapConnector {
+    state: Mutex<ImapState>,
+}
+
+impl FakeImapConnector {
+    fn new() -> Arc<FakeImapConnector> {
+        Arc::new(FakeImapConnector {
+            state: Mutex::new(ImapState {
+                check_calls: 0,
+                check_credentials: Vec::new(),
+                check_result: Ok(()),
+                check_started: None,
+                check_hold: None,
+                plans: HashMap::new(),
+                revoked_passwords: std::collections::HashSet::new(),
+                provider_credentials: Vec::new(),
+            }),
+        })
+    }
+
+    fn set_check_result(&self, result: Result<(), ServiceError>) {
+        self.state.lock().unwrap().check_result = result;
+    }
+
+    fn set_plan(&self, password: &str, plan: Arc<Plan>) {
+        self.state
+            .lock()
+            .unwrap()
+            .plans
+            .insert(password.to_string(), plan);
+    }
+
+    fn revoke_password(&self, password: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .revoked_passwords
+            .insert(password.to_string());
+    }
+
+    fn hold_check(&self, started: Option<Sender<()>>, until: Receiver<()>) {
+        let mut state = self.state.lock().unwrap();
+        state.check_started = started;
+        state.check_hold = Some(until);
+    }
+
+    fn check_calls(&self) -> usize {
+        self.state.lock().unwrap().check_calls
+    }
+
+    fn check_credentials(&self) -> Vec<ImapCredential> {
+        self.state.lock().unwrap().check_credentials.clone()
+    }
+
+    fn provider_credentials(&self) -> Vec<ImapCredential> {
+        self.state.lock().unwrap().provider_credentials.clone()
+    }
+}
+
+impl ImapConnector for FakeImapConnector {
+    fn check(&self, credential: &ImapCredential) -> Result<(), ServiceError> {
+        let (result, started, hold) = {
+            let mut state = self.state.lock().unwrap();
+            state.check_calls += 1;
+            state.check_credentials.push(credential.clone());
+            (
+                state.check_result.clone(),
+                state.check_started.take(),
+                state.check_hold.take(),
+            )
+        };
+        if let Some(tx) = started {
+            let _ = tx.send(());
+        }
+        if let Some(hold) = hold {
+            hold.recv_timeout(Duration::from_secs(2))
+                .expect("check released");
+        }
+        result
+    }
+
+    fn provider(&self, credential: &ImapCredential) -> Result<Box<dyn MailProvider>, ServiceError> {
+        let mut state = self.state.lock().unwrap();
+        state.provider_credentials.push(credential.clone());
+        let password = credential.password.expose_secret().to_string();
+        if state.revoked_passwords.contains(&password) {
+            return Ok(Box::new(RevokedProvider));
+        }
+        let plan = state
+            .plans
+            .get(&password)
+            .cloned()
+            .unwrap_or_else(|| Arc::new(Plan::new(vec![vec!["m1"]])));
+        Ok(Box::new(FakeProvider {
+            plan,
+            on_rotate: Box::new(|_| true),
+        }))
+    }
+}
+
+fn service_with_imap(
+    engine: Engine,
+    dir: &TempDir,
+    connector: &Arc<FakeConnector>,
+    imap: &Arc<FakeImapConnector>,
+    browser: &Arc<FakeBrowser>,
+) -> Service {
+    Service::new_with_imap(
+        engine,
+        vault_at(dir.path()),
+        connector.clone(),
+        imap.clone(),
+        browser.clone(),
+    )
+}
+
+fn imap_request(address: &str, host: &str, username: Option<&str>, password: &str) -> ImapRequest {
+    ImapRequest {
+        address: address.to_string(),
+        host: host.to_string(),
+        username: username.map(str::to_string),
+        password: Secret::new(password),
+    }
+}
+
+fn imap_credential_for(host: &str, username: &str, password: &str) -> ImapCredential {
+    ImapCredential {
+        host: host.to_string(),
+        username: username.to_string(),
+        password: Secret::new(password),
+    }
+}
+
+#[test]
+fn imap_add_normalizes_address_and_host_and_keeps_username_case() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    imap.set_plan("pw", Arc::new(Plan::new(vec![vec!["i1"]])));
+    imap.set_plan("pw2", Arc::new(Plan::new(vec![vec!["i2"]])));
+    let browser = FakeBrowser::new();
+    let service = service_with_imap(engine, &dir, &connector, &imap, &browser);
+    let before = now_ms();
+    let account = service
+        .add_imap(
+            imap_request("Owner@Example.COM", "  Mail.Example.ORG.  ", None, "pw"),
+            None,
+        )
+        .expect("add imap");
+    assert_eq!(account.id, "imap:mail.example.org:owner@example.com");
+    assert_eq!(account.display_name, "owner@example.com");
+    assert_eq!(account.provider, IMAP_PROVIDER);
+    assert_eq!(account.state, "connected");
+    assert_eq!(imap.check_calls(), 1);
+    let checked = imap.check_credentials();
+    assert_eq!(checked[0].host, "mail.example.org");
+    assert_eq!(
+        checked[0].username, "Owner@Example.COM",
+        "default user name is the address exactly as typed"
+    );
+    assert_eq!(checked[0].password, "pw");
+    let saved = vault_at(dir.path())
+        .load_imap(&account.id)
+        .expect("load imap credential")
+        .expect("saved");
+    assert_eq!(saved.host, "mail.example.org");
+    assert_eq!(saved.username, "Owner@Example.COM");
+    assert_eq!(saved.password, "pw");
+    wait_until("imap first run complete", || {
+        let report = report_for(&service, &account.id);
+        report.complete && report.processed == 1
+    });
+    let report = report_for(&service, &account.id);
+    assert!(report.cutoff >= before && report.cutoff <= now_ms());
+    assert!(report.cutoff > SAMPLE_CUTOFF, "real accounts use now");
+
+    let second = service
+        .add_imap(
+            imap_request(
+                "Other@Example.ORG",
+                "second.example.org",
+                Some("CaseSensitiveUser"),
+                "pw2",
+            ),
+            None,
+        )
+        .expect("add with user name");
+    assert_eq!(second.id, "imap:second.example.org:other@example.org");
+    let checked = imap.check_credentials();
+    assert_eq!(checked[1].username, "CaseSensitiveUser");
+}
+
+#[test]
+fn imap_rejects_invalid_address_host_and_user_input_before_connecting() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    let browser = FakeBrowser::new();
+    let service = service_with_imap(engine, &dir, &connector, &imap, &browser);
+    let mut bad_addresses = vec![
+        "".to_string(),
+        "no-at.example.org".to_string(),
+        "two@@example.org".to_string(),
+        "one@two@example.org".to_string(),
+        "@example.org".to_string(),
+        "user@".to_string(),
+        "with space@example.org".to_string(),
+        "user@exa\tmple.org".to_string(),
+        "user@example.org\n".to_string(),
+        format!("{}@example.org", "a".repeat(250)),
+    ];
+    bad_addresses.push("user@example\u{0007}.org".to_string());
+    for address in bad_addresses {
+        let error = service
+            .add_imap(imap_request(&address, "mail.example.org", None, "pw"), None)
+            .expect_err("invalid address");
+        assert_eq!(error, ServiceError::Invalid, "address {address:?}");
+    }
+    for host in [
+        "".to_string(),
+        "   ".to_string(),
+        "https://mail.example.org".to_string(),
+        "mail.example.org:993".to_string(),
+        "mail.example.org/inbox".to_string(),
+        "mail.example.org\\inbox".to_string(),
+        "mail example.org".to_string(),
+        "mail.example.org\n".to_string(),
+        "bad..example.org".to_string(),
+        "u@mail.example.org".to_string(),
+        "a".repeat(254),
+    ] {
+        let error = service
+            .add_imap(imap_request("owner@example.org", &host, None, "pw"), None)
+            .expect_err("invalid host");
+        assert_eq!(error, ServiceError::Invalid, "host {host:?}");
+    }
+    for request in [
+        imap_request("owner@example.org", "mail.example.org", Some(""), "pw"),
+        imap_request(
+            "owner@example.org",
+            "mail.example.org",
+            Some("user\nname"),
+            "pw",
+        ),
+        imap_request("owner@example.org", "mail.example.org", None, ""),
+        imap_request("owner@example.org", "mail.example.org", None, "p\nw"),
+    ] {
+        let error = service
+            .add_imap(request, None)
+            .expect_err("invalid user input");
+        assert_eq!(error, ServiceError::Invalid);
+    }
+    assert_eq!(imap.check_calls(), 0);
+    assert!(service.overview().expect("overview").is_empty());
+}
+
+#[test]
+fn imap_refuses_google_and_microsoft_hosts_on_label_boundaries() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    let browser = FakeBrowser::new();
+    let service = service_with_imap(engine, &dir, &connector, &imap, &browser);
+    let refused = [
+        ("gmail.com", "use-gmail"),
+        ("GMAIL.COM.", "use-gmail"),
+        ("imap.gmail.com", "use-gmail"),
+        ("googlemail.com", "use-gmail"),
+        ("imap.googlemail.com", "use-gmail"),
+        ("outlook.com", "use-outlook"),
+        ("smtp.office365.com", "use-outlook"),
+        ("hotmail.com", "use-outlook"),
+        ("live.com", "use-outlook"),
+        ("office.com", "use-outlook"),
+        ("outlook.office365.com", "use-outlook"),
+    ];
+    for (host, code) in refused {
+        let error = service
+            .add_imap(imap_request("owner@example.org", host, None, "pw"), None)
+            .expect_err("refused host");
+        assert_eq!(error.code(), code, "host {host}");
+    }
+    assert_eq!(imap.check_calls(), 0, "refused hosts never try to log in");
+    assert!(service.overview().expect("overview").is_empty());
+
+    let allowed = service
+        .add_imap(
+            imap_request("owner@example.org", "notgmail.com", None, "pw"),
+            None,
+        )
+        .expect("not a gmail label boundary");
+    assert_eq!(allowed.id, "imap:notgmail.com:owner@example.org");
+    assert_eq!(imap.check_calls(), 1);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn unsupported_protector_refuses_imap_before_connecting_like_gmail() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    let browser = FakeBrowser::new();
+    let service = Service::new_with_imap(
+        engine,
+        Vault::new(dir.vault_dir()),
+        connector.clone(),
+        imap.clone(),
+        browser.clone(),
+    );
+    let error = service
+        .add_imap(
+            imap_request("owner@example.org", "mail.example.org", None, "pw"),
+            None,
+        )
+        .expect_err("unsupported");
+    assert_eq!(error, ServiceError::Unsupported);
+    assert_eq!(imap.check_calls(), 0);
+    let error = service
+        .add_gmail(b"owner@example.com", None)
+        .expect_err("gmail unsupported");
+    assert_eq!(error, ServiceError::Unsupported);
+    assert_eq!(connector.authorize_calls(), 0);
+    assert!(service.overview().expect("overview").is_empty());
+}
+
+#[test]
+fn imap_and_gmail_share_one_pending_slot() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    let browser = FakeBrowser::new();
+    let service = Arc::new(service_with_imap(engine, &dir, &connector, &imap, &browser));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    imap.hold_check(Some(started_tx), go_rx);
+    let adding = {
+        let service = service.clone();
+        thread::spawn(move || {
+            service.add_imap(
+                imap_request("owner@example.org", "mail.example.org", None, "pw"),
+                None,
+            )
+        })
+    };
+    started_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("imap check started");
+    assert!(service.authorizing());
+    assert_eq!(
+        service.add_gmail(b"other@example.com", None),
+        Err(ServiceError::AuthorizationInProgress)
+    );
+    assert_eq!(connector.authorize_calls(), 0);
+    go_tx.send(()).expect("release check");
+    let account = adding.join().expect("thread").expect("added");
+    assert_eq!(account.id, "imap:mail.example.org:owner@example.org");
+    assert!(!service.authorizing());
+
+    let (auth_started_tx, auth_started_rx) = mpsc::channel();
+    connector.set_auth_mode(AuthMode::WaitCancel, Some(auth_started_tx));
+    let adding_gmail = {
+        let service = service.clone();
+        thread::spawn(move || service.add_gmail(b"gmail@example.com", None))
+    };
+    auth_started_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("gmail authorization started");
+    assert_eq!(
+        service.add_imap(
+            imap_request("other@example.org", "second.example.org", None, "pw"),
+            None
+        ),
+        Err(ServiceError::AuthorizationInProgress)
+    );
+    assert_eq!(imap.check_calls(), 1);
+    service.cancel_authorization().expect("cancel");
+    assert_eq!(
+        adding_gmail.join().expect("thread").unwrap_err(),
+        ServiceError::Cancelled
+    );
+}
+
+#[test]
+fn authorizing_provider_tells_gmail_from_imap_and_is_none_otherwise() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    let browser = FakeBrowser::new();
+    let service = Arc::new(service_with_imap(engine, &dir, &connector, &imap, &browser));
+    assert_eq!(service.authorizing_provider(), None);
+
+    let (started_tx, started_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    imap.hold_check(Some(started_tx), go_rx);
+    let adding = {
+        let service = service.clone();
+        thread::spawn(move || {
+            service.add_imap(
+                imap_request("owner@example.org", "mail.example.org", None, "pw"),
+                None,
+            )
+        })
+    };
+    started_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("imap check started");
+    assert!(service.authorizing());
+    assert_eq!(service.authorizing_provider(), Some(IMAP_PROVIDER));
+    service.cancel_authorization().expect("cancel");
+    go_tx.send(()).expect("release check");
+    assert_eq!(
+        adding.join().expect("thread").unwrap_err(),
+        ServiceError::Cancelled
+    );
+    assert_eq!(service.authorizing_provider(), None);
+
+    let (auth_started_tx, auth_started_rx) = mpsc::channel();
+    connector.set_auth_mode(AuthMode::WaitCancel, Some(auth_started_tx));
+    let adding_gmail = {
+        let service = service.clone();
+        thread::spawn(move || service.add_gmail(b"gmail@example.com", None))
+    };
+    auth_started_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("gmail authorization started");
+    assert!(service.authorizing());
+    assert_eq!(service.authorizing_provider(), Some(GMAIL_PROVIDER));
+    service.cancel_authorization().expect("cancel");
+    assert_eq!(
+        adding_gmail.join().expect("thread").unwrap_err(),
+        ServiceError::Cancelled
+    );
+    assert_eq!(service.authorizing_provider(), None);
+}
+
+#[test]
+fn cancelling_a_running_imap_check_discards_it_without_saving_anything() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    let browser = FakeBrowser::new();
+    let service = Arc::new(service_with_imap(engine, &dir, &connector, &imap, &browser));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    imap.hold_check(Some(started_tx), go_rx);
+    imap.set_plan("pw", Arc::new(Plan::new(vec![vec!["i1"]])));
+    let adding = {
+        let service = service.clone();
+        thread::spawn(move || {
+            service.add_imap(
+                imap_request("owner@example.org", "mail.example.org", None, "pw"),
+                None,
+            )
+        })
+    };
+    started_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("check started");
+    service.cancel_authorization().expect("cancel");
+    go_tx.send(()).expect("release check");
+    assert_eq!(
+        adding.join().expect("thread").unwrap_err(),
+        ServiceError::Cancelled
+    );
+    assert!(!service.authorizing());
+    assert_eq!(imap.check_calls(), 1);
+    assert!(service.overview().expect("overview").is_empty());
+    assert!(
+        vault_at(dir.path())
+            .load_imap("imap:mail.example.org:owner@example.org")
+            .expect("load")
+            .is_none()
+    );
+    assert!(imap.provider_credentials().is_empty());
+}
+
+#[test]
+fn imap_request_debug_and_errors_never_reveal_host_address_or_password() {
+    let request = imap_request(
+        "owner@example.org",
+        "mail.example.org",
+        Some("owner-user"),
+        "password-sentinel",
+    );
+    let rendered = format!("{request:?}");
+    for needle in [
+        "owner@example.org",
+        "mail.example.org",
+        "owner-user",
+        "password-sentinel",
+    ] {
+        assert!(!rendered.contains(needle), "debug leaked {needle}");
+    }
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    let browser = FakeBrowser::new();
+    let service = service_with_imap(engine, &dir, &connector, &imap, &browser);
+    imap.set_check_result(Err(ServiceError::LoginRejected));
+    let error = service
+        .add_imap(
+            imap_request(
+                "owner@example.org",
+                "mail.example.org",
+                None,
+                "password-sentinel",
+            ),
+            None,
+        )
+        .expect_err("login rejected");
+    assert_eq!(error, ServiceError::LoginRejected);
+    let rendered = format!("{error:?} {error}");
+    for needle in ["owner@example.org", "mail.example.org", "password-sentinel"] {
+        assert!(!rendered.contains(needle), "error leaked {needle}");
+    }
+    assert!(service.overview().expect("overview").is_empty());
+    assert!(
+        vault_at(dir.path())
+            .load_imap("imap:mail.example.org:owner@example.org")
+            .expect("load")
+            .is_none()
+    );
+}
+
+#[test]
+fn imap_connect_errors_map_to_categorical_codes() {
+    let cases = [
+        (
+            mailherd_imap::ConnectError::CertificateRejected,
+            "certificate",
+        ),
+        (mailherd_imap::ConnectError::Unreachable, "unreachable"),
+        (mailherd_imap::ConnectError::LoginRejected, "login-rejected"),
+        (mailherd_imap::ConnectError::NotReadOnly, "not-read-only"),
+        (
+            mailherd_imap::ConnectError::Unsupported,
+            "unsupported-server",
+        ),
+        (mailherd_imap::ConnectError::InvalidInput, "invalid"),
+        (mailherd_imap::ConnectError::Malformed, "malformed"),
+    ];
+    for (source, code) in cases {
+        assert_eq!(
+            crate::imap_connector::map_connect_error(source).code(),
+            code
+        );
+    }
+}
+
+#[test]
+fn imap_add_checks_saves_credential_and_starts_inventory() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    imap.set_plan("pw", Arc::new(Plan::new(vec![vec!["i1", "i2"]])));
+    let browser = FakeBrowser::new();
+    let service = service_with_imap(engine, &dir, &connector, &imap, &browser);
+    let account = service
+        .add_imap(
+            imap_request("owner@example.org", "mail.example.org", None, "pw"),
+            None,
+        )
+        .expect("add imap");
+    assert_eq!(imap.check_calls(), 1);
+    let saved = vault_at(dir.path())
+        .load_imap(&account.id)
+        .expect("load")
+        .expect("saved");
+    assert_eq!(
+        saved,
+        imap_credential_for("mail.example.org", "owner@example.org", "pw")
+    );
+    wait_until("imap inventory complete", || {
+        let report = report_for(&service, &account.id);
+        report.complete && report.processed == 2
+    });
+    let used = imap.provider_credentials();
+    assert_eq!(used.len(), 1);
+    assert_eq!(used[0].host, "mail.example.org");
+    assert_eq!(used[0].username, "owner@example.org");
+    assert_eq!(used[0].password, "pw");
+}
+
+#[test]
+fn imap_engine_failure_after_saving_password_on_new_account_leaves_no_credential_file() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    let browser = FakeBrowser::new();
+    let service = service_with_imap(engine, &dir, &connector, &imap, &browser);
+    let id = "imap:mail.example.org:owner@example.org";
+    let conn = rusqlite::Connection::open(dir.db_path()).expect("sqlite");
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER fail_imap_account BEFORE INSERT ON accounts
+         WHEN NEW.id = '{id}'
+         BEGIN SELECT RAISE(ABORT, 'boom'); END;"
+    ))
+    .expect("trigger");
+    drop(conn);
+    let error = service
+        .add_imap(
+            imap_request("owner@example.org", "mail.example.org", None, "pw"),
+            None,
+        )
+        .expect_err("engine failure after saving");
+    assert_eq!(error, ServiceError::Storage);
+    assert_eq!(imap.check_calls(), 1);
+    assert!(service.overview().expect("overview").is_empty());
+    assert!(vault_at(dir.path()).load_imap(id).expect("load").is_none());
+    assert_eq!(
+        fs::read_dir(dir.vault_dir())
+            .map(|entries| entries.count())
+            .unwrap_or(0),
+        0,
+        "no credential file left"
+    );
+    assert!(imap.provider_credentials().is_empty());
+}
+
+#[test]
+fn imap_check_runs_outside_the_accounts_lock() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    let browser = FakeBrowser::new();
+    let service = Arc::new(service_with_imap(engine, &dir, &connector, &imap, &browser));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel();
+    imap.hold_check(Some(started_tx), go_rx);
+    let accounts = service.inner.lock_accounts();
+    let adding = {
+        let service = service.clone();
+        thread::spawn(move || {
+            service.add_imap(
+                imap_request("owner@example.org", "mail.example.org", None, "pw"),
+                None,
+            )
+        })
+    };
+    started_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("check must run while the accounts lock is held");
+    drop(accounts);
+    go_tx.send(()).expect("release check");
+    let account = adding.join().expect("thread").expect("added");
+    wait_until("imap run complete", || {
+        report_for(&service, &account.id).complete
+    });
+}
+
+#[test]
+fn imap_reconnect_with_new_password_uses_it() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    imap.set_plan("old", Arc::new(Plan::new(vec![vec!["old1"]])));
+    imap.set_plan("new", Arc::new(Plan::new(vec![vec!["new1", "new2"]])));
+    let browser = FakeBrowser::new();
+    let service = service_with_imap(engine, &dir, &connector, &imap, &browser);
+    let first = service
+        .add_imap(
+            imap_request("owner@example.org", "mail.example.org", None, "old"),
+            None,
+        )
+        .expect("first add");
+    wait_until("old run complete", || {
+        let report = report_for(&service, &first.id);
+        report.complete && report.processed == 1
+    });
+    let second = service
+        .add_imap(
+            imap_request("owner@example.org", "mail.example.org", None, "new"),
+            Some(&first.id),
+        )
+        .expect("reconnect");
+    assert_eq!(second.id, first.id);
+    assert_eq!(second.state, "connected");
+    assert_eq!(second.generation, first.generation + 1);
+    let saved = vault_at(dir.path())
+        .load_imap(&first.id)
+        .expect("load")
+        .expect("saved");
+    assert_eq!(saved.password, "new");
+    wait_until("new password used", || {
+        let report = report_for(&service, &first.id);
+        report.complete && report.processed == 2
+    });
+    let seen = imap.provider_credentials();
+    assert!(seen.iter().any(|credential| credential.password == "new"));
+    assert_eq!(
+        seen.last()
+            .map(|credential| credential.password.expose_secret()),
+        Some("new")
+    );
+}
+
+#[test]
+fn failed_imap_reconnect_keeps_previous_password_and_worker() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    let plan = Arc::new(Plan::new(vec![vec!["old1"]]));
+    imap.set_plan("old", plan.clone());
+    let browser = FakeBrowser::new();
+    let service = service_with_imap(engine, &dir, &connector, &imap, &browser);
+    let account = service
+        .add_imap(
+            imap_request("owner@example.org", "mail.example.org", None, "old"),
+            None,
+        )
+        .expect("add");
+    wait_until("first run complete", || {
+        report_for(&service, &account.id).complete
+    });
+
+    imap.set_check_result(Err(ServiceError::LoginRejected));
+    let error = service
+        .add_imap(
+            imap_request("owner@example.org", "mail.example.org", None, "wrong"),
+            Some(&account.id),
+        )
+        .expect_err("rejected check");
+    assert_eq!(error, ServiceError::LoginRejected);
+    assert_eq!(
+        vault_at(dir.path())
+            .load_imap(&account.id)
+            .expect("load")
+            .expect("saved")
+            .password,
+        "old"
+    );
+    assert_eq!(
+        service.overview().expect("overview")[0].account.state,
+        "connected"
+    );
+    assert!(service.inner.has_worker(&account.id), "old worker kept");
+    service
+        .start(&account.id, "after-check-failure")
+        .expect("start");
+    wait_until("old worker reads again", || {
+        let report = report_for(&service, &account.id);
+        report.complete && report.processed == 1
+    });
+
+    imap.set_check_result(Ok(()));
+    let error = service
+        .add_imap(
+            imap_request(
+                "owner@example.org",
+                "mail.example.org",
+                None,
+                "unsaveable-new",
+            ),
+            Some(&account.id),
+        )
+        .expect_err("cannot save");
+    assert_eq!(error, map_vault(VaultError::Protect));
+    let saved = vault_at(dir.path())
+        .load_imap(&account.id)
+        .expect("load")
+        .expect("saved");
+    assert_eq!(saved.password, "old");
+    assert_eq!(
+        service.overview().expect("overview")[0].account.state,
+        "connected"
+    );
+    assert!(
+        service.inner.has_worker(&account.id),
+        "previous worker is restored"
+    );
+    service
+        .start(&account.id, "after-save-failure")
+        .expect("start with old credential");
+    wait_until("restored worker reads with old credential", || {
+        let report = report_for(&service, &account.id);
+        report.complete && report.processed == 1
+    });
+}
+
+#[test]
+fn imap_revoked_during_inventory_matches_gmail_and_reconnect_resumes() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    imap.revoke_password("old");
+    imap.set_plan("new", Arc::new(Plan::new(vec![vec!["r1", "r2"]])));
+    let browser = FakeBrowser::new();
+    let service = service_with_imap(engine, &dir, &connector, &imap, &browser);
+    let account = service
+        .add_imap(
+            imap_request("owner@example.org", "mail.example.org", None, "old"),
+            None,
+        )
+        .expect("add");
+    wait_until("revocation recorded", || {
+        let items = service.overview().unwrap_or_default();
+        let item = items
+            .iter()
+            .find(|item| item.account.id == account.id)
+            .expect("account");
+        item.account.state == "reauthorize"
+            && item.report.cause.as_deref() == Some("revoked")
+            && item.report.status == "paused"
+    });
+    let item = service
+        .overview()
+        .expect("overview")
+        .into_iter()
+        .find(|item| item.account.id == account.id)
+        .expect("account");
+    assert_eq!(item.report.processed, 0);
+    assert_eq!(
+        vault_at(dir.path())
+            .load_imap(&account.id)
+            .expect("load")
+            .expect("old credential stays until reconnect")
+            .password,
+        "old"
+    );
+
+    let reconnected = service
+        .add_imap(
+            imap_request("owner@example.org", "mail.example.org", None, "new"),
+            Some(&account.id),
+        )
+        .expect("reconnect after revoked");
+    assert_eq!(reconnected.state, "connected");
+    assert!(reconnected.generation > account.generation);
+    wait_until("resumed inventory complete", || {
+        let report = report_for(&service, &account.id);
+        report.complete && report.processed == 2
+    });
+    let report = report_for(&service, &account.id);
+    assert_eq!(report.cause, None);
+    assert_eq!(
+        vault_at(dir.path())
+            .load_imap(&account.id)
+            .expect("load")
+            .expect("saved")
+            .password,
+        "new"
+    );
+}
+
+#[test]
+fn unknown_provider_is_never_a_sample_and_keeps_data_and_credential() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let id = "future:someone@example.org";
+    engine
+        .add_account(id, "someone@example.org", "future", None)
+        .expect("add future");
+    engine.authorize(id, None).expect("authorize future");
+    engine
+        .start_inventory(id, "future-run", SAMPLE_CUTOFF)
+        .expect("start future");
+    vault_at(dir.path())
+        .save_imap(
+            id,
+            &imap_credential_for("future.example.org", "someone", "pw"),
+        )
+        .expect("save future credential");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    let browser = FakeBrowser::new();
+    let service = service_with_imap(engine, &dir, &connector, &imap, &browser);
+    service.startup().expect("startup");
+    let items = service.overview().expect("overview");
+    assert_eq!(items.len(), 1, "no sample accounts are added");
+    assert_eq!(items[0].account.id, id);
+    assert_eq!(items[0].account.provider, "future");
+    assert_eq!(items[0].account.state, "connected");
+    assert_eq!(items[0].report.cutoff, SAMPLE_CUTOFF);
+    assert!(imap.provider_credentials().is_empty());
+    assert!(connector.provider_calls("someone@example.org") == 0);
+
+    assert_eq!(
+        service.start(id, "future-again").unwrap_err().code(),
+        "unknown-provider"
+    );
+    assert_eq!(service.resume(id).unwrap_err().code(), "unknown-provider");
+    assert_eq!(
+        service.disconnect(id).unwrap_err().code(),
+        "unknown-provider"
+    );
+    assert_eq!(
+        service.delete_local_data(id).unwrap_err().code(),
+        "unknown-provider"
+    );
+    let items = service.overview().expect("overview");
+    assert_eq!(items.len(), 1, "account and data kept");
+    assert_eq!(items[0].account.state, "connected");
+    assert_eq!(items[0].report.processed, 0);
+    assert_eq!(
+        vault_at(dir.path())
+            .load_imap(id)
+            .expect("load")
+            .expect("credential kept")
+            .password,
+        "pw"
+    );
+    assert!(imap.provider_credentials().is_empty());
+}
+
+#[test]
+fn imap_disconnect_and_delete_never_call_google_and_disconnect_identifies_provider() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    let browser = FakeBrowser::new();
+    let service = service_with_imap(engine, &dir, &connector, &imap, &browser);
+    let account = service
+        .add_imap(
+            imap_request("owner@example.org", "mail.example.org", None, "pw"),
+            None,
+        )
+        .expect("add imap");
+    wait_until("run complete", || {
+        report_for(&service, &account.id).complete
+    });
+    let result = service.disconnect(&account.id).expect("disconnect");
+    assert_eq!(result.account.state, "disconnected");
+    assert_eq!(result.provider, IMAP_PROVIDER);
+    assert!(!result.revoked);
+    assert_eq!(result.cause, None);
+    assert!(
+        vault_at(dir.path())
+            .load_imap(&account.id)
+            .expect("load")
+            .is_none()
+    );
+    assert!(connector.revoke_calls().is_empty());
+    assert!(connector.provider_calls("owner@example.org") == 0);
+
+    let second = service
+        .add_imap(
+            imap_request("other@example.org", "mail.example.org", None, "pw"),
+            None,
+        )
+        .expect("second imap");
+    wait_until("second run complete", || {
+        report_for(&service, &second.id).complete
+    });
+    assert_eq!(
+        service.delete_local_data(&second.id).expect("delete"),
+        Some(true)
+    );
+    assert!(
+        service
+            .overview()
+            .expect("overview")
+            .iter()
+            .all(|item| item.account.id != second.id)
+    );
+    assert!(
+        vault_at(dir.path())
+            .load_imap(&second.id)
+            .expect("load")
+            .is_none()
+    );
+    assert!(connector.revoke_calls().is_empty());
+    assert!(connector.provider_calls("other@example.org") == 0);
+}
+
+#[test]
+fn imap_and_gmail_with_the_same_address_are_isolated() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    imap.set_plan("pw", Arc::new(Plan::new(vec![vec!["i1"]])));
+    connector.set_plan("owner@example.org", Arc::new(Plan::new(vec![vec!["g1"]])));
+    let browser = FakeBrowser::new();
+    let service = service_with_imap(engine, &dir, &connector, &imap, &browser);
+    let gmail = service
+        .add_gmail(b"owner@example.org", None)
+        .expect("add gmail");
+    let imap_account = service
+        .add_imap(
+            imap_request("owner@example.org", "mail.example.org", None, "pw"),
+            None,
+        )
+        .expect("add imap");
+    assert_ne!(gmail.id, imap_account.id);
+    assert_eq!(gmail.id, "gmail:owner@example.org");
+    assert_eq!(imap_account.id, "imap:mail.example.org:owner@example.org");
+    wait_until("both runs complete", || {
+        let g = report_for(&service, &gmail.id);
+        let i = report_for(&service, &imap_account.id);
+        g.complete && g.processed == 1 && i.complete && i.processed == 1
+    });
+    let vault = vault_at(dir.path());
+    assert_eq!(
+        vault
+            .load_imap(&gmail.id)
+            .expect_err("gmail credential is not imap"),
+        VaultError::Unreadable
+    );
+    assert_eq!(
+        vault
+            .load(&imap_account.id)
+            .expect_err("imap credential is not gmail"),
+        VaultError::Unreadable
+    );
+    assert_eq!(
+        vault
+            .load(&gmail.id)
+            .expect("load")
+            .expect("gmail credential")
+            .refresh_token,
+        "refresh:owner@example.org"
+    );
+    assert_eq!(
+        vault
+            .load_imap(&imap_account.id)
+            .expect("load")
+            .expect("imap credential")
+            .password,
+        "pw"
+    );
+
+    service
+        .disconnect(&imap_account.id)
+        .expect("disconnect imap");
+    service
+        .delete_local_data(&imap_account.id)
+        .expect("delete imap");
+    assert!(connector.revoke_calls().is_empty());
+    assert_eq!(connector.provider_calls("owner@example.org"), 1);
+    let items = service.overview().expect("overview");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].account.id, gmail.id);
+    assert_eq!(items[0].account.state, "connected");
+    assert_eq!(items[0].report.processed, 1);
+    assert!(vault.load(&gmail.id).expect("load").is_some());
+}
+
+#[test]
+fn imap_reconnect_requires_the_same_account_id() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    let browser = FakeBrowser::new();
+    let service = service_with_imap(engine, &dir, &connector, &imap, &browser);
+    let account = service
+        .add_imap(
+            imap_request("owner@example.org", "mail.example.org", None, "pw"),
+            None,
+        )
+        .expect("add");
+    wait_until("run complete", || {
+        report_for(&service, &account.id).complete
+    });
+    let error = service
+        .add_imap(
+            imap_request("other@example.org", "mail.example.org", None, "new"),
+            Some(&account.id),
+        )
+        .expect_err("different id");
+    assert_eq!(error, ServiceError::AddressMismatch { revoked: false });
+    let error = service
+        .add_imap(
+            imap_request("owner@example.org", "second.example.org", None, "new"),
+            Some(&account.id),
+        )
+        .expect_err("different host id");
+    assert_eq!(error, ServiceError::AddressMismatch { revoked: false });
+    let error = service
+        .add_imap(
+            imap_request("owner@example.org", "mail.example.org", None, "new"),
+            Some("imap:mail.example.org:missing@example.org"),
+        )
+        .expect_err("unknown reconnect");
+    assert_eq!(error, ServiceError::UnknownReconnect);
+    assert_eq!(imap.check_calls(), 1, "mismatched reconnect never connects");
+    assert_eq!(
+        vault_at(dir.path())
+            .load_imap(&account.id)
+            .expect("load")
+            .expect("saved")
+            .password,
+        "pw"
+    );
+    assert!(service.inner.has_worker(&account.id));
+}
+
+#[test]
+fn adding_connected_imap_again_is_rejected_and_disconnected_reconnects() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    let browser = FakeBrowser::new();
+    let service = service_with_imap(engine, &dir, &connector, &imap, &browser);
+    let first = service
+        .add_imap(
+            imap_request("owner@example.org", "mail.example.org", None, "old"),
+            None,
+        )
+        .expect("add");
+    wait_until("first run complete", || {
+        report_for(&service, &first.id).complete
+    });
+    let error = service
+        .add_imap(
+            imap_request("owner@example.org", "mail.example.org", None, "new"),
+            None,
+        )
+        .expect_err("already connected");
+    assert_eq!(error, ServiceError::AccountExists { kept: false });
+    assert_eq!(
+        vault_at(dir.path())
+            .load_imap(&first.id)
+            .expect("load")
+            .expect("saved")
+            .password,
+        "old"
+    );
+    service.disconnect(&first.id).expect("disconnect");
+    let again = service
+        .add_imap(
+            imap_request("owner@example.org", "mail.example.org", None, "new"),
+            None,
+        )
+        .expect("disconnected account reconnects");
+    assert_eq!(again.id, first.id);
+    assert_eq!(again.state, "connected");
+    assert_eq!(
+        vault_at(dir.path())
+            .load_imap(&again.id)
+            .expect("load")
+            .expect("saved")
+            .password,
+        "new"
+    );
+    assert_eq!(service.overview().expect("overview").len(), 1);
+}
+
+#[test]
+fn startup_restarts_imap_accounts_from_the_saved_credential() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    imap.set_plan("pw", Arc::new(Plan::new(vec![vec!["s1", "s2"]])));
+    let browser = FakeBrowser::new();
+    let service = service_with_imap(engine, &dir, &connector, &imap, &browser);
+    let account = service
+        .add_imap(
+            imap_request("owner@example.org", "mail.example.org", None, "pw"),
+            None,
+        )
+        .expect("add");
+    wait_until("first run complete", || {
+        let report = report_for(&service, &account.id);
+        report.complete && report.processed == 2
+    });
+    drop(service);
+
+    let engine = Engine::open(dir.db_path()).expect("reopen engine");
+    let before = now_ms();
+    engine
+        .start_inventory(&account.id, "restart", before)
+        .expect("new run");
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    imap.set_plan("pw", Arc::new(Plan::new(vec![vec!["s1", "s2"]])));
+    let browser = FakeBrowser::new();
+    let reopened = service_with_imap(engine, &dir, &connector, &imap, &browser);
+    reopened.startup().expect("startup");
+    wait_until("restarted imap run completes", || {
+        let report = report_for(&reopened, &account.id);
+        report.complete && report.processed == 2
+    });
+    assert_eq!(imap.check_calls(), 0, "startup uses the saved credential");
+    let used = imap.provider_credentials();
+    assert_eq!(used.len(), 1);
+    assert_eq!(used[0].host, "mail.example.org");
+    assert_eq!(used[0].username, "owner@example.org");
+    assert_eq!(used[0].password, "pw");
+    assert!(
+        report_for(&reopened, &account.id).cutoff >= before
+            && report_for(&reopened, &account.id).cutoff > SAMPLE_CUTOFF
+    );
+}
+
+#[test]
+fn startup_marks_connected_imap_with_missing_or_unreadable_credential_for_reconnect() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let missing = "imap:mail.example.org:missing@example.org";
+    let corrupt = "imap:mail.example.org:corrupt@example.org";
+    for id in [missing, corrupt] {
+        engine
+            .add_account(id, id, IMAP_PROVIDER, None)
+            .expect("add");
+        engine.authorize(id, None).expect("authorize");
+    }
+    let vault = vault_at(dir.path());
+    vault
+        .save_imap(
+            corrupt,
+            &imap_credential_for("mail.example.org", "corrupt@example.org", "pw"),
+        )
+        .expect("save corrupt");
+    let corrupt_file = fs::read_dir(dir.vault_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .next()
+        .expect("credential file");
+    fs::write(&corrupt_file, b"not a protected credential").unwrap();
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    let browser = FakeBrowser::new();
+    let service = service_with_imap(engine, &dir, &connector, &imap, &browser);
+    service.startup().expect("startup");
+    let items = service.overview().expect("overview");
+    for id in [missing, corrupt] {
+        let item = items
+            .iter()
+            .find(|item| item.account.id == id)
+            .expect("account");
+        assert_ne!(item.account.state, "connected", "needs reconnection");
+        assert_eq!(item.account.state, "disconnected");
+    }
+    let vault = vault_at(dir.path());
+    assert_eq!(vault.load_imap(missing).expect("missing"), None);
+    assert_eq!(vault.load_imap(corrupt).expect("corrupt"), None);
+    assert!(imap.provider_credentials().is_empty());
+    assert_eq!(imap.check_calls(), 0);
+}
+
+#[test]
+fn a_temporary_imap_read_error_does_not_lose_the_credential() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let id = "imap:mail.example.org:owner@example.org";
+    engine
+        .add_account(id, "owner@example.org", IMAP_PROVIDER, None)
+        .expect("add");
+    engine.authorize(id, None).expect("authorize");
+    vault_at(dir.path())
+        .save_imap(
+            id,
+            &imap_credential_for("mail.example.org", "owner@example.org", "pw"),
+        )
+        .expect("save");
+    let file = fs::read_dir(dir.vault_dir())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let aside = dir.path().join("aside");
+    fs::rename(&file, &aside).unwrap();
+    fs::create_dir(&file).unwrap();
+    let connector = FakeConnector::new();
+    let imap = FakeImapConnector::new();
+    let browser = FakeBrowser::new();
+    let service = service_with_imap(engine, &dir, &connector, &imap, &browser);
+    service.startup().expect("startup");
+    assert_eq!(service.start(id, "one"), Err(ServiceError::Storage));
+    assert_eq!(
+        service.overview().expect("overview")[0].account.state,
+        "connected"
+    );
+    fs::remove_dir(&file).unwrap();
+    fs::rename(&aside, &file).unwrap();
+    service.pause(id).expect("pause");
+    service.resume(id).expect("resume");
+    wait_until("inventory complete", || report_for(&service, id).complete);
+}
