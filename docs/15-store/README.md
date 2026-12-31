@@ -78,5 +78,6 @@ Las capturas deben mostrar solo cuentas de ejemplo.
 - Instalarlo desde la Store en un Windows con Smart App Control activado.
 - Probar una actualización desde la Store.
 - Conectar una cuenta IMAP real antes de abrirlo al público.
+- [Registrar MailHerd en Microsoft](../16-outlook/registro.md) y conectar una cuenta real de Outlook. Después hay que cambiar la frase sobre Outlook en la descripción y añadirlo a las notas para la certificación.
 
 Referencias: [opciones de firma](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options) · [alta individual](https://learn.microsoft.com/en-us/windows/apps/publish/whats-new-individual-developer) · [audiencia privada](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/visibility-options) · [requisitos del paquete](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements) · [datos de contacto y privacidad](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/support-info)

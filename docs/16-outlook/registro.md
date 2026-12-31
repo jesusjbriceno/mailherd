@@ -1,6 +1,6 @@
 # Registrar MailHerd en Microsoft
 
-**Pendiente.** El conector de Outlook está en desarrollo y todavía no se puede conectar ninguna cuenta. Estos pasos son para quien mantiene el proyecto. Quien use MailHerd no tendrá que registrar nada.
+**Pendiente.** El [conector de Outlook](README.md) está terminado, pero sin este registro no se puede conectar ninguna cuenta. Estos pasos son para quien mantiene el proyecto. Quien use MailHerd no tendrá que registrar nada.
 
 Microsoft exige que cada aplicación tenga un identificador para pedir acceso al correo. MailHerd usará uno solo, público y sin contraseña. El identificador no es secreto. Cada persona autoriza su propia cuenta en el navegador y su acceso se guarda solo en su equipo.
 
@@ -19,7 +19,7 @@ El registro necesita un directorio de Microsoft Entra. Si tu cuenta no tiene uno
 
 No crees ningún secreto ni certificado de cliente. No añadas `Mail.Read`, `Mail.ReadWrite` ni `Mail.Send`.
 
-El único dato que hace falta para MailHerd es el identificador del paso 5.
+El único dato que hace falta para MailHerd es el identificador del paso 5. Va en `OUTLOOK_CLIENT_ID`, en [outlook_connector.rs](../../crates/service/src/outlook_connector.rs). Mientras esté vacío, la ventana no ofrece Outlook.
 
 ## Qué permite
 
