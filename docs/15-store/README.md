@@ -27,6 +27,14 @@ La Store no admite versiones que empiecen por cero. El paquete suma uno al prime
 
 El trabajo [Windows package](../../.github/workflows/package.yml) repite estos pasos en una máquina desechable de GitHub. Después [instala el paquete y lo usa](../../tools/msix/check.ps1): cuentas de ejemplo, formulario IMAP con un servidor inexistente, cierre, reapertura y desinstalación. Esa prueba usa un certificado temporal y no debe ejecutarse en un equipo personal.
 
+### Resultado del 31 de diciembre
+
+El paquete se instaló, cargó las cuentas de ejemplo y conservó los inventarios al reabrir. Con un servidor IMAP inexistente, el formulario explicó el error, vació la contraseña y no la guardó.
+
+Los datos quedan en la carpeta privada del paquete. **Al desinstalar, Windows los borra**, a diferencia del instalador anterior, que los conservaba.
+
+Esta prueba no pasa por la Store ni demuestra que el paquete funcione con Smart App Control activado.
+
 ## Textos para el formulario
 
 ### Descripción

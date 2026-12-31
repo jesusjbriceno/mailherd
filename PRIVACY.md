@@ -41,7 +41,7 @@ MailHerd no vende los datos, no los usa para publicidad ni los envía a servicio
 - **Borrar** elimina de tu equipo la cuenta, su acceso y sus inventarios.
 - La contraseña de aplicación de IMAP se anula en tu proveedor. MailHerd no puede hacerlo por ti.
 
-Desconecta tus cuentas antes de desinstalar. Desinstalar MailHerd no retira por sí solo el permiso de Google ni anula una contraseña de aplicación.
+Desconecta tus cuentas antes de desinstalar. Al desinstalar la versión de Microsoft Store, Windows borra también los inventarios y los accesos guardados. Desinstalar MailHerd no retira por sí solo el permiso de Google ni anula una contraseña de aplicación.
 
 ## Cambios y contacto
 
@@ -82,7 +82,7 @@ MailHerd does not sell the data, use it for advertising or send it to artificial
 - **Borrar** (delete) removes the account, its access and its inventories from your computer.
 - An IMAP application password is cancelled at your provider. MailHerd cannot do it for you.
 
-Disconnect your accounts before uninstalling. Uninstalling MailHerd does not by itself withdraw the Google permission or cancel an application password.
+Disconnect your accounts before uninstalling. When you uninstall the Microsoft Store version, Windows also deletes the inventories and the stored access. Uninstalling MailHerd does not by itself withdraw the Google permission or cancel an application password.
 
 ## Changes and contact
 
