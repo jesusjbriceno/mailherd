@@ -1292,7 +1292,7 @@ fn adding_a_connected_account_again_keeps_its_grant() {
     let error = service
         .add_gmail(b"owner@example.com|again", None)
         .expect_err("already connected");
-    assert_eq!(error, ServiceError::AccountExists { revoked: false });
+    assert_eq!(error, ServiceError::AccountExists { kept: false });
     assert!(connector.revoke_calls().is_empty());
     let saved = vault_at(dir.path()).load(&account.id).expect("load");
     assert_eq!(
@@ -1373,18 +1373,23 @@ fn deleting_a_connected_account_also_revokes_it() {
     assert_eq!(connector.revoke_calls().len(), 1);
 }
 
-fn cancel_during_exchange(service: &Service, connector: &FakeConnector, reconnect: Option<&str>) {
+fn cancel_during_exchange(
+    service: &Service,
+    connector: &FakeConnector,
+    file: &[u8],
+    reconnect: Option<&str>,
+) -> ServiceError {
     let (tx, rx) = mpsc::channel();
     connector.set_auth_mode(AuthMode::LateCredential, Some(tx));
-    thread::scope(|scope| {
-        let adding = scope.spawn(|| service.add_gmail(b"owner@example.com|late", reconnect));
+    let error = thread::scope(|scope| {
+        let adding = scope.spawn(|| service.add_gmail(file, reconnect));
         rx.recv_timeout(Duration::from_secs(2)).expect("started");
         assert!(service.authorizing());
         service.cancel_authorization().expect("cancel");
-        let error = adding.join().expect("thread").expect_err("cancelled");
-        assert_eq!(error, ServiceError::Cancelled);
+        adding.join().expect("thread").expect_err("cancelled")
     });
     assert!(!service.authorizing());
+    error
 }
 
 #[test]
@@ -1394,7 +1399,16 @@ fn cancelling_a_late_reconnection_keeps_the_working_grant() {
     let connector = FakeConnector::new();
     let service = service_with(engine, &dir, &connector, &FakeBrowser::new());
     let account = service.add_gmail(b"owner@example.com", None).expect("add");
-    cancel_during_exchange(&service, &connector, Some(&account.id));
+    let error = cancel_during_exchange(
+        &service,
+        &connector,
+        b"owner@example.com|late",
+        Some(&account.id),
+    );
+    assert_eq!(
+        error,
+        ServiceError::GrantShared(Box::new(ServiceError::Cancelled))
+    );
     assert!(connector.revoke_calls().is_empty());
     let saved = vault_at(dir.path()).load(&account.id).expect("load");
     assert_eq!(
@@ -1409,7 +1423,8 @@ fn cancelling_a_late_first_connection_revokes_it() {
     let engine = Engine::open(dir.db_path()).expect("engine");
     let connector = FakeConnector::new();
     let service = service_with(engine, &dir, &connector, &FakeBrowser::new());
-    cancel_during_exchange(&service, &connector, None);
+    let error = cancel_during_exchange(&service, &connector, b"owner@example.com|late", None);
+    assert_eq!(error, ServiceError::Cancelled);
     assert_eq!(connector.revoke_calls().len(), 1);
     assert!(service.overview().expect("overview").is_empty());
 }
@@ -2124,4 +2139,83 @@ fn an_unreadable_key_does_not_cost_a_database_that_is_still_plain() {
     assert_eq!(after.len(), before.len());
     drop(service);
     assert!(!is_plain_sqlite(&fs::read(dir.db_path()).unwrap()));
+}
+
+#[test]
+fn a_cancelled_account_that_shares_a_project_tells_about_its_grant() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let service = service_with(engine, &dir, &connector, &FakeBrowser::new());
+    service.add_gmail(b"one@example.com", None).expect("add");
+    let error = cancel_during_exchange(&service, &connector, b"two@example.com", None);
+    // It could belong to the connected account, so nothing is revoked, and said.
+    assert!(connector.revoke_calls().is_empty());
+    assert_eq!(error.code(), "shared-grant-kept");
+}
+
+#[test]
+fn adding_a_connected_account_again_tells_when_the_new_grant_stays() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let service = service_with(engine, &dir, &connector, &FakeBrowser::new());
+    let account = service.add_gmail(b"owner@example.com", None).expect("add");
+    let vault = vault_at(dir.path());
+    let mut saved = vault.load(&account.id).expect("load").expect("saved");
+    saved.client_id = "999-other".to_string();
+    vault.save(&account.id, &saved).expect("another project");
+    connector.set_revoke_fail(true);
+    let error = service
+        .add_gmail(b"owner@example.com|second", None)
+        .expect_err("already connected");
+    assert_eq!(error.code(), "account-exists-kept");
+}
+
+#[test]
+fn deleting_waits_for_a_connection_being_saved_and_revokes_it() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let service = service_with(engine, &dir, &connector, &FakeBrowser::new());
+    let account = service.add_gmail(b"owner@example.com", None).expect("add");
+    service.disconnect(&account.id).expect("disconnect");
+    let (adding, deleting) = thread::scope(|scope| {
+        // Saving stops at the vault lock, once the new grant exists.
+        let vault = service.inner.vault_lock.lock().expect("vault");
+        let adding = scope.spawn(|| service.add_gmail(b"owner@example.com|new", None));
+        wait_until("connection being saved", || {
+            service.inner.accounts_lock.try_lock().is_err()
+        });
+        let deleting = scope.spawn(|| service.delete_local_data(&account.id));
+        thread::sleep(Duration::from_millis(100));
+        drop(vault);
+        (
+            adding.join().expect("thread"),
+            deleting.join().expect("thread"),
+        )
+    });
+    assert_eq!(adding.expect("added first").state, "connected");
+    assert_eq!(deleting, Ok(Some(true)));
+    assert_eq!(connector.revoke_calls().len(), 2, "old and new grants");
+    assert!(service.overview().expect("overview").is_empty());
+}
+
+#[test]
+fn cancelling_while_another_change_finishes_connects_nothing() {
+    let dir = TempDir::new();
+    let engine = Engine::open(dir.db_path()).expect("engine");
+    let connector = FakeConnector::new();
+    let service = service_with(engine, &dir, &connector, &FakeBrowser::new());
+    let result = thread::scope(|scope| {
+        let other_change = service.inner.lock_accounts();
+        let adding = scope.spawn(|| service.add_gmail(b"owner@example.com", None));
+        thread::sleep(Duration::from_millis(100));
+        service.cancel_authorization().expect("cancel");
+        drop(other_change);
+        adding.join().expect("thread")
+    });
+    assert_eq!(result, Err(ServiceError::Cancelled));
+    assert_eq!(connector.revoke_calls().len(), 1);
+    assert!(service.overview().expect("overview").is_empty());
 }

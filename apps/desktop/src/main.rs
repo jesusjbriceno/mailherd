@@ -10,6 +10,7 @@ use mailherd_service::{
 use serde::Serialize;
 use std::fs::File;
 use std::io::Read;
+use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
@@ -17,6 +18,8 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 /// Google's file is well under 1 KiB.
 const MAX_CLIENT_FILE: u64 = 64 * 1024;
+/// Time to give up a connection in progress when leaving.
+const EXIT_WAIT: Duration = Duration::from_secs(5);
 
 /// The only pages the window may open.
 const PAGES: [(&str, &str); 3] = [
@@ -301,7 +304,17 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("MailHerd could not start")
-        .run(|_, event| {
+        .run(|app, event| {
+            // Leaving in the middle of a connection would lose sight of its grant.
+            if let RunEvent::Exit = event
+                && let Some(service) = app.try_state::<Service>()
+            {
+                let _ = service.cancel_authorization();
+                let limit = Instant::now() + EXIT_WAIT;
+                while service.authorizing() && Instant::now() < limit {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
             // Closing the window keeps the tray icon. Only an explicit exit has a code.
             if let RunEvent::ExitRequested {
                 code: None, api, ..

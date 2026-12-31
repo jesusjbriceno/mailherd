@@ -64,7 +64,7 @@ pub enum ServiceError {
     #[error("unknown reconnect account")]
     UnknownReconnect,
     #[error("account already exists")]
-    AccountExists { revoked: bool },
+    AccountExists { kept: bool },
     #[error("web client is not supported")]
     WebClient,
     #[error("invalid client file")]
@@ -86,6 +86,9 @@ pub enum ServiceError {
     /// The attempt failed and Google could not be told to forget the new grant.
     #[error("{0}; the new grant is still live")]
     GrantKept(Box<ServiceError>),
+    /// Nothing was revoked: the new grant may be the one of a connected account.
+    #[error("not connected and its grant may be shared: {0}")]
+    GrantShared(Box<ServiceError>),
     #[error("worker unavailable")]
     Worker,
     #[error("database key is missing")]
@@ -118,7 +121,8 @@ impl ServiceError {
             ServiceError::AddressMismatch { revoked: true } => "address-mismatch",
             ServiceError::AddressMismatch { revoked: false } => "address-mismatch-kept",
             ServiceError::UnknownReconnect => "unknown-account",
-            ServiceError::AccountExists { .. } => "account-exists",
+            ServiceError::AccountExists { kept: false } => "account-exists",
+            ServiceError::AccountExists { kept: true } => "account-exists-kept",
             ServiceError::WebClient => "web-client",
             ServiceError::InvalidClientFile => "invalid-client-file",
             ServiceError::InvalidClient => "invalid-client",
@@ -136,6 +140,7 @@ impl ServiceError {
                 ProviderError::ApiDisabled => "api-disabled",
             },
             ServiceError::GrantKept(_) => "grant-kept",
+            ServiceError::GrantShared(_) => "shared-grant-kept",
             ServiceError::Worker => "worker",
             ServiceError::DatabaseKeyMissing => "database-key-missing",
             ServiceError::DatabaseKeyUnreadable => "database-key-unreadable",
@@ -435,8 +440,9 @@ impl Service {
             Ok(profile) => profile.to_ascii_lowercase(),
             Err(error) => {
                 return Err(match self.inner.discard_grant(&credential, None) {
+                    Discarded::Revoked => error,
+                    Discarded::Shared => ServiceError::GrantShared(Box::new(error)),
                     Discarded::Failed => ServiceError::GrantKept(Box::new(error)),
-                    Discarded::Revoked | Discarded::Shared => error,
                 });
             }
         };
@@ -461,15 +467,17 @@ impl Service {
         let connected = existing
             .as_ref()
             .is_some_and(|account| account.state == "connected");
-        let result = if reconnect_account.is_some_and(|before| {
+        let result = if cancel.load(Ordering::SeqCst) {
+            Err(ServiceError::Cancelled)
+        } else if reconnect_account.is_some_and(|before| {
             existing.as_ref().map(|now| now.generation) != Some(before.generation)
                 || existing.as_ref().map(|now| &now.state) != Some(&before.state)
         }) {
             Err(ServiceError::Changed)
         } else if connected && reconnect.is_none() {
-            let revoked =
-                self.inner.discard_grant(&credential, Some(&account_id)) == Discarded::Revoked;
-            return Err(ServiceError::AccountExists { revoked });
+            let kept =
+                self.inner.discard_grant(&credential, Some(&account_id)) == Discarded::Failed;
+            return Err(ServiceError::AccountExists { kept });
         } else {
             self.connect(&account_id, &address, &credential, existing.is_some())
                 .inspect_err(|_| self.undo_connect(&account_id, connected))
@@ -552,6 +560,8 @@ impl Service {
     }
 
     pub fn start(&self, account: &str, request_id: &str) -> Result<(), ServiceError> {
+        // A worker created during a reconnection would keep the old credential.
+        let _accounts = self.inner.lock_accounts();
         let info = self.account_info(account)?;
         let cutoff = if info.provider == GMAIL_PROVIDER {
             now_ms()
@@ -585,6 +595,7 @@ impl Service {
     }
 
     pub fn resume(&self, account: &str) -> Result<(), ServiceError> {
+        let _accounts = self.inner.lock_accounts();
         let info = self.account_info(account)?;
         self.inner.engine.resume(account).map_err(map_engine)?;
         if self.inner.set_stop_reads(account, false).is_none() {
@@ -596,8 +607,13 @@ impl Service {
     }
 
     pub fn disconnect(&self, account: &str) -> Result<DisconnectResult, ServiceError> {
-        // Held while revoking: Google would also revoke a connection made meanwhile.
         let _accounts = self.inner.lock_accounts();
+        self.disconnect_locked(account)
+    }
+
+    /// The caller holds the accounts lock, also while revoking: Google would
+    /// also revoke a connection made meanwhile.
+    fn disconnect_locked(&self, account: &str) -> Result<DisconnectResult, ServiceError> {
         let info = self.account_info(account)?;
         let updated = self
             .inner
@@ -629,15 +645,15 @@ impl Service {
     /// Disconnects first when needed and tells whether Google revoked the grant.
     /// `None`: it was already disconnected, so the grant may still be live.
     pub fn delete_local_data(&self, account: &str) -> Result<Option<bool>, ServiceError> {
+        let _accounts = self.inner.lock_accounts();
         let info = self.account_info(account)?;
         let revoked = if info.provider != GMAIL_PROVIDER {
             Some(true)
         } else if info.state == "disconnected" {
             None
         } else {
-            Some(self.disconnect(account)?.revoked)
+            Some(self.disconnect_locked(account)?.revoked)
         };
-        let _accounts = self.inner.lock_accounts();
         self.inner.retire_worker(account);
         self.inner
             .engine

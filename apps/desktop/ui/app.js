@@ -31,6 +31,8 @@ const errors = {
   'address-mismatch': 'Has entrado en Google con otra cuenta. Repite con la que quieres conectar de nuevo.',
   'address-mismatch-kept': 'Has entrado en Google con otra cuenta.' + kept,
   'grant-kept': 'No se ha podido conectar la cuenta.' + kept,
+  'shared-grant-kept': 'No se ha conectado la cuenta y Google puede conservar su permiso. Quítalo solo si esa cuenta no está conectada en MailHerd.',
+  'account-exists-kept': 'Esa cuenta ya está conectada. Google puede conservar además un permiso nuevo que no se usa. Si ves dos, quita el más reciente.',
   'account-exists': 'Esa cuenta ya está conectada.', 'unknown-account': 'Esa cuenta ya no está en MailHerd.',
   'web-client': 'El archivo es de una aplicación web. Crea uno de tipo Aplicación de escritorio.',
   'invalid-client-file': 'El archivo no es el que descarga Google para una aplicación de escritorio.',
