@@ -50,8 +50,9 @@ struct FakeFolder {
     uidvalidity: u32,
     uidnext: u32,
     messages: Vec<FakeMessage>,
-    /// When set, UIDs 1..=count exist with default metadata, without storing them.
+    /// When set, UIDs auto_start..=end exist with default metadata, without storing them.
     auto_count: Option<u32>,
+    auto_start: u32,
     literal_name: bool,
 }
 
@@ -65,6 +66,7 @@ impl FakeFolder {
             uidnext: max_uid.saturating_add(1).max(1),
             messages,
             auto_count: None,
+            auto_start: 1,
             literal_name: false,
         }
     }
@@ -80,15 +82,27 @@ impl FakeFolder {
     }
 
     fn auto(name: &str, count: u32) -> FakeFolder {
+        FakeFolder::auto_range(name, 1, count)
+    }
+
+    fn auto_range(name: &str, start: u32, end: u32) -> FakeFolder {
         FakeFolder {
             name: name.as_bytes().to_vec(),
             attrs: Vec::new(),
             uidvalidity: 77,
-            uidnext: count.saturating_add(1),
+            uidnext: end.saturating_add(1),
             messages: Vec::new(),
-            auto_count: Some(count),
+            auto_count: Some(end.saturating_sub(start).saturating_add(1)),
+            auto_start: start,
             literal_name: false,
         }
+    }
+
+    fn with_auto_range(mut self, start: u32, end: u32) -> FakeFolder {
+        self.auto_start = start;
+        self.auto_count = Some(end.saturating_sub(start).saturating_add(1));
+        self.uidnext = end.saturating_add(1);
+        self
     }
 
     fn message(&self, uid: u32) -> Option<FakeMessage> {
@@ -96,7 +110,8 @@ impl FakeFolder {
             return Some(message.clone());
         }
         let count = self.auto_count?;
-        if (1..=count).contains(&uid) {
+        let end = self.auto_start.saturating_add(count.saturating_sub(1));
+        if (self.auto_start..=end).contains(&uid) {
             let mut message = FakeMessage::new(
                 uid,
                 uid % 2 == 0,
@@ -116,8 +131,9 @@ impl FakeFolder {
             .filter(|uid| (lo..=hi).contains(uid))
             .collect();
         if let Some(count) = self.auto_count {
-            let start = lo.max(1);
-            let end = hi.min(count);
+            let auto_end = self.auto_start.saturating_add(count.saturating_sub(1));
+            let start = lo.max(self.auto_start);
+            let end = hi.min(auto_end);
             if start <= end {
                 uids.extend(start..=end);
             }
@@ -149,6 +165,7 @@ struct ServerState {
     drop_after_fetch: u32,
     connections: u32,
     malformed_fetch: bool,
+    bye_once_on_search: bool,
     incomplete_fetch_uid: Option<u32>,
     omit_fetch_uid: Option<u32>,
     capabilities_post_auth: Option<String>,
@@ -182,6 +199,7 @@ impl ServerState {
             drop_after_fetch: 0,
             connections: 0,
             malformed_fetch: false,
+            bye_once_on_search: false,
             incomplete_fetch_uid: None,
             omit_fetch_uid: None,
             capabilities_post_auth: None,
@@ -774,10 +792,15 @@ fn handle_connection(
         } else if verb.eq_ignore_ascii_case(b"UID") {
             let (sub, sub_args) = split_space(args);
             if sub.eq_ignore_ascii_case(b"SEARCH") {
-                let (bye, hang, oversized, malformed, search_fail, folder, endless, drip) = {
-                    let st = state.lock().unwrap();
+                let (bye, bye_once, hang, oversized, malformed, search_fail, folder, endless, drip) = {
+                    let mut st = state.lock().unwrap();
+                    let bye_once = st.bye_once_on_search;
+                    if bye_once {
+                        st.bye_once_on_search = false;
+                    }
                     (
                         st.bye_on_search,
+                        bye_once,
                         st.hang_on_search,
                         st.oversized_search,
                         st.malformed_search,
@@ -794,7 +817,10 @@ fn handle_connection(
                 };
                 if bye {
                     send_data(&mut wire, "* BYE server closing");
-                    let _ = wire.write_all(b"");
+                    return;
+                }
+                if bye_once {
+                    send_data(&mut wire, "* BYE autologout");
                     return;
                 }
                 if endless {
@@ -1574,6 +1600,7 @@ fn folder_filtering_order_and_special_names() {
             b"From: special@example.org\r\n\r\n",
         )],
         auto_count: None,
+        auto_start: 1,
         literal_name: true,
     };
     let folders = vec![
@@ -2592,4 +2619,127 @@ fn tls_alert_during_handshake_is_unsupported() {
         check_with_test_endpoint(&account(), addr, Vec::new(), Duration::from_secs(2)).unwrap_err();
     let _ = handle.join();
     assert_eq!(error, ConnectError::Unsupported);
+}
+
+// ---------------------------------------------------------------------------
+// Advisory regression tests.
+// ---------------------------------------------------------------------------
+
+fn start_dripping_handshake_server(drip_for: Duration) -> (SocketAddr, JoinHandle<()>) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let handle = thread::spawn(move || {
+        if let Ok((mut sock, _)) = listener.accept() {
+            let _ = sock.set_write_timeout(Some(Duration::from_millis(100)));
+            // Complete-looking TLS handshake record header claiming 512 payload bytes,
+            // then drip payload bytes too slowly for the record to finish.
+            let _ = sock.write_all(&[0x16, 0x03, 0x03, 0x02, 0x00]);
+            let _ = sock.flush();
+            let start = Instant::now();
+            while start.elapsed() < drip_for {
+                if sock.write_all(&[0]).is_err() {
+                    break;
+                }
+                let _ = sock.flush();
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    });
+    (addr, handle)
+}
+
+#[test]
+fn handshake_dripping_bytes_hit_overall_deadline() {
+    let server = TestServer::start(inbox(vec![]));
+    let (addr, handle) = start_dripping_handshake_server(Duration::from_millis(700));
+    let started = Instant::now();
+    let mut provider =
+        ImapProvider::with_test_endpoint(account(), addr, Vec::new(), Duration::from_millis(50));
+    assert_eq!(
+        provider.list_page(None, 10).unwrap_err(),
+        ProviderError::Interrupted
+    );
+    let elapsed = started.elapsed();
+    let _ = handle.join();
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "handshake deadline should fire early, took {elapsed:?}"
+    );
+    drop(server);
+
+    let (addr, handle) = start_dripping_handshake_server(Duration::from_millis(700));
+    let started = Instant::now();
+    let error = check_with_test_endpoint(&account(), addr, Vec::new(), Duration::from_millis(50))
+        .unwrap_err();
+    let elapsed = started.elapsed();
+    let _ = handle.join();
+    assert_eq!(error, ConnectError::Unreachable);
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "check handshake deadline should fire early, took {elapsed:?}"
+    );
+}
+
+#[test]
+fn bye_autologout_on_existing_session_is_retried_once_transparently() {
+    let server = TestServer::start(inbox(vec![
+        FakeMessage::new(1, false, b"From: one@example.org\r\n\r\n"),
+        FakeMessage::new(2, false, b"From: two@example.org\r\n\r\n"),
+    ]));
+    let mut provider = provider_for(&server);
+    let page1 = provider.list_page(None, 1).expect("page1");
+    assert_eq!(page1.ids.len(), 1);
+    server.state().lock().unwrap().bye_once_on_search = true;
+    let page2 = provider
+        .list_page(page1.next.as_deref(), 1)
+        .expect("autologout retried");
+    assert_eq!(page2.ids.len(), 1);
+    assert!(page2.ids[0].ends_with(":2"));
+    assert!(server.state().lock().unwrap().connections >= 2);
+
+    let fresh = TestServer::start(inbox(vec![FakeMessage::new(
+        1,
+        false,
+        b"From: one@example.org\r\n\r\n",
+    )]));
+    fresh.state().lock().unwrap().bye_on_search = true;
+    let mut provider = provider_for(&fresh);
+    assert_eq!(
+        provider.list_page(None, 10).unwrap_err(),
+        ProviderError::Interrupted
+    );
+    assert_eq!(
+        fresh.state().lock().unwrap().connections,
+        1,
+        "BYE on a fresh connection must not loop"
+    );
+}
+
+#[test]
+fn dense_range_after_gap_recovers_with_capped_windows() {
+    let folder = FakeFolder::new(
+        "INBOX",
+        11,
+        vec![FakeMessage::new(1, false, b"From: one@example.org\r\n\r\n")],
+    )
+    .with_uidnext(3_260_001)
+    .with_auto_range(3_000_000, 3_260_000);
+    let server = TestServer::start(vec![folder]);
+    let mut provider = provider_for(&server);
+    let page1 = provider.list_page(None, 1).expect("page1");
+    assert_eq!(page1.ids.len(), 1);
+    assert!(page1.ids[0].ends_with(":1"));
+    // The next search window grows over the gap and hits more than the search
+    // result limit; the provider must reconnect, re-EXAMINE, and cap windows.
+    let page2 = provider
+        .list_page(page1.next.as_deref(), 1)
+        .expect("page after dense recovery");
+    assert_eq!(page2.ids.len(), 1);
+    assert!(
+        page2.ids[0].ends_with(":3000000"),
+        "unexpected id {}",
+        page2.ids[0]
+    );
+    assert!(server.state().lock().unwrap().connections >= 2);
+    assert_only_allowed_commands(&server);
 }

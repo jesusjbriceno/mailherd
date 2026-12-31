@@ -14,8 +14,10 @@
 //!   `ring` provider, including the account host name, before any credential
 //!   is written. Plain text, `STARTTLS`, and "accept anyway" do not exist.
 //!   Connect, read, and write timeouts are set; production uses a 30 s I/O
-//!   timeout, a 90 s whole-command deadline, and a 5 s logout deadline
-//!   (shorter in tests), and exceeding a deadline reports `Interrupted`.
+//!   timeout, a 30 s overall connect + handshake + greeting deadline, a 90 s
+//!   whole-command deadline, and a 5 s logout deadline (shorter in tests).
+//!   Exceeding a deadline reports `Interrupted` from the provider and
+//!   `Unreachable` from `check`.
 //!   Every server line, literal, folder count, and folder name has a fixed
 //!   bound. CR, LF, and NUL in account input are rejected before any write.
 //!   A TLS alert during the handshake is reported as unsupported, not as a
@@ -27,7 +29,9 @@
 //!   failing the mailbox; the engine stores it as NULL, keeps the message
 //!   counted, and reports its period as `unknown` (it is not excluded by the
 //!   cutoff). Errors are categorical fixed strings and never contain server
-//!   text. The password is zeroized on drop and redacted from `Debug`.
+//!   text. The password is zeroized on drop and redacted from `Debug`; command
+//!   and `AUTHENTICATE PLAIN` buffers that contain it are preallocated
+//!   zeroizing buffers.
 //! - **Identity and cursor (S4).** A message id is
 //!   `mh-imap-v1:<folder-base64url>:<uidvalidity>:<uid>`, never a sequence
 //!   number. The opaque cursor is
@@ -37,7 +41,10 @@
 //!   `UID SEARCH` uses a bounded UID window that grows geometrically across
 //!   empty gaps, so a folder with UID 1 and UID 4,000,000,000 finishes in a few
 //!   round trips. A SEARCH answer is bounded by line size and result count;
-//!   200,000 legitimate UIDs fit comfortably.
+//!   200,000 legitimate UIDs fit comfortably. If a grown window larger than
+//!   200,000 UIDs fails with `Malformed`, the provider opens a new session,
+//!   re-runs `EXAMINE` and checks `UIDVALIDITY`, then continues from the same
+//!   position with search windows capped at 200,000 UIDs.
 //! - **Folder selection and order (S5).** `LIST` results are sorted
 //!   deterministically: `INBOX` first, then the remaining raw mailbox bytes in
 //!   ascending order, independent of the server's `LIST` order or reconnects.
@@ -73,14 +80,17 @@
 //!   `UID FETCH` and served from a cache bounded to the current page. If a
 //!   requested UID receives only an incomplete `FETCH` answer the result is
 //!   `Malformed` (never a silent undercount); a requested UID with no answer
-//!   at all is omitted as deleted, and a complete answer plus an extra
-//!   unsolicited `FETCH (UID n FLAGS (...))` remains valid. Uncached ids are
+//!   at all is omitted as deleted, repeated complete answers keep at most one
+//!   record per requested UID, and a complete answer plus an extra unsolicited
+//!   `FETCH (UID n FLAGS (...))` remains valid. Uncached ids are
 //!   fetched individually by re-opening the folder with `EXAMINE` and
 //!   re-checking `UIDVALIDITY`. A stale/dropped session reconnects on the next
-//!   call; any protocol or transport error except `CursorExpired` and
-//!   `FolderMissing`/`NotFound` drops the session so stale response bytes
-//!   cannot poison the next command. Error mapping: rejected login or
-//!   authentication failure -> `Revoked`; network, `BYE`, and timeouts/lapsed
+//!   call; an untagged `BYE` on a session that existed before the call is
+//!   retried once transparently like a closed connection (a `BYE` on a fresh
+//!   connection stays `Interrupted`), and any protocol or transport error
+//!   except `CursorExpired` and `FolderMissing`/`NotFound` drops the session
+//!   so stale response bytes cannot poison the next command. Error mapping:
+//!   rejected login or authentication failure -> `Revoked`; network, `BYE`, and timeouts/lapsed
 //!   command deadlines -> `Interrupted`; `LIMIT`, `UNAVAILABLE`, "try later",
 //!   and login text containing "temporar" or "simultaneous" -> `Quota`;
 //!   deleted message -> `NotFound`; anything else -> `Malformed`. "Too many"
@@ -129,6 +139,7 @@ pub(crate) const MAX_LITERAL_BYTES: usize = 256 * 1024;
 pub(crate) const MAX_FOLDERS: usize = 10_000;
 pub(crate) const MAX_FOLDER_NAME_BYTES: usize = 1024;
 pub(crate) const MAX_SEARCH_RESULTS: usize = 250_000;
+const SEARCH_WINDOW_CAP: u64 = 200_000;
 const MAX_PAGE_SIZE: usize = 500;
 const CURSOR_VERSION: &str = "mh-imap-v1";
 const ID_VERSION: &str = "mh-imap-v1";
@@ -162,6 +173,7 @@ pub(crate) enum WireError {
     Unsupported,
     Malformed,
     ConnectionClosed,
+    Bye,
     Interrupted,
     CursorExpired,
     FolderMissing,
@@ -171,9 +183,10 @@ fn map_provider_error(error: WireError) -> ProviderError {
     match error {
         WireError::Quota => ProviderError::Quota { retry_after: None },
         WireError::LoginRejected => ProviderError::Revoked,
-        WireError::ConnectionClosed | WireError::Interrupted | WireError::Unreachable => {
-            ProviderError::Interrupted
-        }
+        WireError::ConnectionClosed
+        | WireError::Bye
+        | WireError::Interrupted
+        | WireError::Unreachable => ProviderError::Interrupted,
         WireError::CursorExpired => ProviderError::CursorExpired,
         _ => ProviderError::Malformed,
     }
@@ -192,6 +205,7 @@ fn map_connect_error(error: WireError) -> ConnectError {
         WireError::Unreachable
         | WireError::Quota
         | WireError::ConnectionClosed
+        | WireError::Bye
         | WireError::Interrupted => ConnectError::Unreachable,
     }
 }
@@ -584,6 +598,21 @@ impl ImapProvider {
         }
     }
 
+    fn reopen_after_search_failure(&mut self, current: &ActiveFolder) -> Result<(), WireError> {
+        self.session = None;
+        match self.examine_folder(&current.folder)? {
+            ExamineOutcome::ReadOnly(info) => {
+                if info.uidvalidity != current.uidvalidity {
+                    Err(WireError::CursorExpired)
+                } else {
+                    Ok(())
+                }
+            }
+            ExamineOutcome::ReadWrite => Err(WireError::NotReadOnly),
+            ExamineOutcome::Missing => Err(WireError::FolderMissing),
+        }
+    }
+
     fn select_uids(
         &mut self,
         current: &ActiveFolder,
@@ -594,16 +623,31 @@ impl ImapProvider {
         let mut lo = u64::from(current.last).saturating_add(1);
         let initial = (capacity as u64).saturating_mul(8).clamp(256, 4096);
         let mut window = initial;
+        let mut search_capped = false;
         while lo <= upper && uids.len() < capacity {
             let hi = lo.saturating_add(window.saturating_sub(1)).min(upper);
-            let found = self.session_mut()?.uid_search(lo as u32, hi as u32)?;
+            let window_width = hi.saturating_sub(lo).saturating_add(1);
+            let found = match self.session_mut()?.uid_search(lo as u32, hi as u32) {
+                Ok(found) => found,
+                Err(WireError::Malformed) if window_width > SEARCH_WINDOW_CAP => {
+                    self.reopen_after_search_failure(current)?;
+                    search_capped = true;
+                    window = SEARCH_WINDOW_CAP;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             if found.is_empty() {
                 if hi == upper {
                     lo = upper.saturating_add(1);
                     break;
                 }
                 lo = hi.saturating_add(1);
-                window = window.saturating_mul(16).min(u64::from(u32::MAX));
+                if search_capped {
+                    window = SEARCH_WINDOW_CAP;
+                } else {
+                    window = window.saturating_mul(16).min(u64::from(u32::MAX));
+                }
             } else {
                 for uid in found {
                     if uids.len() == capacity {
@@ -621,7 +665,11 @@ impl ImapProvider {
                     break;
                 }
                 lo = hi.saturating_add(1);
-                window = initial;
+                window = if search_capped {
+                    SEARCH_WINDOW_CAP
+                } else {
+                    initial
+                };
             }
         }
         uids.sort_unstable();
@@ -778,7 +826,7 @@ impl ImapProvider {
         let mut retried = false;
         loop {
             match attempt(self) {
-                Err(WireError::ConnectionClosed) if had_session && !retried => {
+                Err(WireError::ConnectionClosed | WireError::Bye) if had_session && !retried => {
                     self.session = None;
                     retried = true;
                 }

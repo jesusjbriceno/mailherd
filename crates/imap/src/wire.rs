@@ -11,7 +11,7 @@ use crate::{
     PRODUCTION_PORT, WireError,
 };
 use base64::Engine as _;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
@@ -20,6 +20,7 @@ use zeroize::Zeroizing;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(90);
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_COMMAND_BYTES: usize = 64 * 1024;
@@ -36,14 +37,73 @@ pub(crate) enum ExamineOutcome {
     Missing,
 }
 
+struct DeadlineStream {
+    inner: TcpStream,
+    base_timeout: Duration,
+    deadline: Option<Instant>,
+}
+
+impl DeadlineStream {
+    fn new(inner: TcpStream, base_timeout: Duration) -> Self {
+        DeadlineStream {
+            inner,
+            base_timeout,
+            deadline: None,
+        }
+    }
+
+    fn set_deadline(&mut self, deadline: Option<Instant>) {
+        self.deadline = deadline;
+    }
+
+    fn effective_timeout(&self) -> std::io::Result<Duration> {
+        match self.deadline {
+            None => Ok(self.base_timeout),
+            Some(deadline) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "deadline elapsed",
+                    ));
+                }
+                Ok(deadline
+                    .saturating_duration_since(now)
+                    .min(self.base_timeout))
+            }
+        }
+    }
+}
+
+impl Read for DeadlineStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let timeout = self.effective_timeout()?;
+        self.inner.set_read_timeout(Some(timeout))?;
+        self.inner.read(buf)
+    }
+}
+
+impl Write for DeadlineStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let timeout = self.effective_timeout()?;
+        self.inner.set_write_timeout(Some(timeout))?;
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let timeout = self.effective_timeout()?;
+        self.inner.set_write_timeout(Some(timeout))?;
+        self.inner.flush()
+    }
+}
+
 pub(crate) struct Session {
-    stream: rustls::StreamOwned<rustls::ClientConnection, TcpStream>,
+    stream: rustls::StreamOwned<rustls::ClientConnection, DeadlineStream>,
     buf: Vec<u8>,
     pos: usize,
     next_tag: u32,
     command_timeout: Duration,
     logout_timeout: Duration,
-    deadline: Option<Instant>,
     list_special_use: bool,
 }
 
@@ -58,10 +118,23 @@ enum Command<'a> {
     Logout,
 }
 
-fn push_quoted(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), WireError> {
+fn quoted_len(bytes: &[u8]) -> Result<usize, WireError> {
     if bytes.len() > 4096 {
         return Err(WireError::InvalidInput);
     }
+    let mut len = 2usize;
+    for &byte in bytes {
+        match byte {
+            0 | b'\r' | b'\n' => return Err(WireError::InvalidInput),
+            b'"' | b'\\' => len = len.checked_add(2).ok_or(WireError::Malformed)?,
+            _ => len = len.checked_add(1).ok_or(WireError::Malformed)?,
+        }
+    }
+    Ok(len)
+}
+
+fn push_quoted(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), WireError> {
+    let _ = quoted_len(bytes)?;
     out.push(b'"');
     for &byte in bytes {
         match byte {
@@ -77,18 +150,41 @@ fn push_quoted(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), WireError> {
     Ok(())
 }
 
+fn encode_login_command(
+    tag: &str,
+    user: &str,
+    password: &str,
+) -> Result<Zeroizing<Vec<u8>>, WireError> {
+    let length = tag
+        .len()
+        .checked_add(1)
+        .and_then(|n| n.checked_add(b"LOGIN ".len()))
+        .and_then(|n| n.checked_add(quoted_len(user.as_bytes()).ok()?))
+        .and_then(|n| n.checked_add(1))
+        .and_then(|n| n.checked_add(quoted_len(password.as_bytes()).ok()?))
+        .and_then(|n| n.checked_add(2))
+        .ok_or(WireError::Malformed)?;
+    if length > MAX_COMMAND_BYTES {
+        return Err(WireError::Malformed);
+    }
+    let mut out = Zeroizing::new(Vec::with_capacity(length));
+    out.extend_from_slice(tag.as_bytes());
+    out.push(b' ');
+    out.extend_from_slice(b"LOGIN ");
+    push_quoted(&mut out, user.as_bytes())?;
+    out.push(b' ');
+    push_quoted(&mut out, password.as_bytes())?;
+    out.extend_from_slice(b"\r\n");
+    Ok(out)
+}
+
 fn encode_command(tag: &str, command: &Command<'_>) -> Result<Vec<u8>, WireError> {
     let mut out = Vec::new();
     out.extend_from_slice(tag.as_bytes());
     out.push(b' ');
     match command {
         Command::Capability => out.extend_from_slice(b"CAPABILITY"),
-        Command::Login { user, password } => {
-            out.extend_from_slice(b"LOGIN ");
-            push_quoted(&mut out, user.as_bytes())?;
-            out.push(b' ');
-            push_quoted(&mut out, password.as_bytes())?;
-        }
+        Command::Login { .. } => return Err(WireError::InvalidInput),
         Command::AuthenticatePlain => out.extend_from_slice(b"AUTHENTICATE PLAIN"),
         Command::List { special_use } => {
             if *special_use {
@@ -151,12 +247,14 @@ fn map_connect_io(error: std::io::Error) -> WireError {
 impl Session {
     fn connect(account: &ImapAccount, endpoint: &Endpoint) -> Result<Session, WireError> {
         let timeout;
+        let handshake_timeout;
         let command_timeout;
         let logout_timeout;
         let addresses: Vec<SocketAddr>;
         let roots = match endpoint {
             Endpoint::Production => {
                 timeout = IO_TIMEOUT;
+                handshake_timeout = HANDSHAKE_TIMEOUT;
                 command_timeout = COMMAND_TIMEOUT;
                 logout_timeout = LOGOUT_TIMEOUT;
                 let resolved = (account.host(), PRODUCTION_PORT)
@@ -178,6 +276,7 @@ impl Session {
                 command_timeout = test_timeout
                     .saturating_mul(4)
                     .max(Duration::from_millis(100));
+                handshake_timeout = command_timeout;
                 logout_timeout = test_timeout
                     .saturating_mul(2)
                     .min(Duration::from_millis(300))
@@ -197,17 +296,24 @@ impl Session {
         } else {
             timeout
         };
+        let overall_deadline = Instant::now() + handshake_timeout;
         let mut tcp = None;
         for address in addresses {
-            if let Ok(stream) = TcpStream::connect_timeout(&address, connect_timeout) {
+            let now = Instant::now();
+            if now >= overall_deadline {
+                return Err(WireError::Unreachable);
+            }
+            let remaining = overall_deadline.saturating_duration_since(now);
+            let attempt_timeout = connect_timeout.min(remaining);
+            if let Ok(stream) = TcpStream::connect_timeout(&address, attempt_timeout) {
                 tcp = Some(stream);
                 break;
             }
         }
         let tcp = tcp.ok_or(WireError::Unreachable)?;
-        let _ = tcp.set_read_timeout(Some(timeout));
-        let _ = tcp.set_write_timeout(Some(timeout));
         let _ = tcp.set_nodelay(true);
+        let mut io = DeadlineStream::new(tcp, timeout);
+        io.set_deadline(Some(overall_deadline));
         #[allow(deprecated)]
         let provider = rustls::crypto::ring::default_provider();
         let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
@@ -220,22 +326,20 @@ impl Session {
         let mut connection = rustls::ClientConnection::new(Arc::new(config), server_name)
             .map_err(|_| WireError::CertificateRejected)?;
         connection.set_buffer_limit(Some(MAX_RESPONSE_BYTES + 128 * 1024));
-        let mut tcp = tcp;
         loop {
-            match connection.complete_io(&mut tcp) {
+            match connection.complete_io(&mut io) {
                 Ok(_) if !connection.is_handshaking() => break,
                 Ok(_) => {}
                 Err(error) => return Err(map_connect_io(error)),
             }
         }
         Ok(Session {
-            stream: rustls::StreamOwned::new(connection, tcp),
+            stream: rustls::StreamOwned::new(connection, io),
             buf: Vec::new(),
             pos: 0,
             next_tag: 0,
             command_timeout,
             logout_timeout,
-            deadline: None,
             list_special_use: false,
         })
     }
@@ -255,24 +359,18 @@ impl Session {
         map_runtime_io(error)
     }
 
-    fn check_deadline(&self) -> Result<(), WireError> {
-        if self
-            .deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            Err(WireError::Interrupted)
-        } else {
-            Ok(())
-        }
+    fn set_deadline(&mut self, timeout: Duration) {
+        self.stream
+            .get_mut()
+            .set_deadline(Some(Instant::now() + timeout));
     }
 
-    fn set_deadline(&mut self, timeout: Duration) {
-        self.deadline = Some(Instant::now() + timeout);
+    fn clear_deadline(&mut self) {
+        self.stream.get_mut().set_deadline(None);
     }
 
     fn read_byte(&mut self) -> Result<u8, WireError> {
         loop {
-            self.check_deadline()?;
             if self.pos < self.buf.len() {
                 let byte = self.buf[self.pos];
                 self.pos += 1;
@@ -315,7 +413,6 @@ impl Session {
     }
 
     fn read_response(&mut self) -> Result<Vec<u8>, WireError> {
-        self.check_deadline()?;
         let mut out = Vec::new();
         let mut segment_start = 0usize;
         loop {
@@ -370,9 +467,14 @@ impl Session {
         timeout: Duration,
     ) -> Result<String, WireError> {
         let tag = self.next_tag();
-        let encoded = Zeroizing::new(encode_command(&tag, &command)?);
         self.set_deadline(timeout);
-        self.write_line(&encoded)?;
+        if let Command::Login { user, password } = &command {
+            let encoded = encode_login_command(&tag, user, password)?;
+            self.write_line(&encoded)?;
+        } else {
+            let encoded = Zeroizing::new(encode_command(&tag, &command)?);
+            self.write_line(&encoded)?;
+        }
         Ok(tag)
     }
 
@@ -397,15 +499,13 @@ impl Session {
                 ParsedResponse::UntaggedStatus {
                     status: Status::Bye,
                     ..
-                } => return Err(WireError::Interrupted),
+                } => return Err(WireError::Bye),
                 other => on_untagged(other)?,
             }
         }
     }
 
     pub(crate) fn read_greeting(&mut self) -> Result<bool, WireError> {
-        self.set_deadline(self.command_timeout);
-        self.set_deadline(self.command_timeout);
         let raw = self.read_response()?;
         match parse_response(&raw)? {
             ParsedResponse::UntaggedStatus {
@@ -418,7 +518,7 @@ impl Session {
             ParsedResponse::UntaggedStatus {
                 status: Status::Bye,
                 ..
-            } => Err(WireError::Interrupted),
+            } => Err(WireError::Bye),
             _ => Err(WireError::Malformed),
         }
     }
@@ -465,22 +565,35 @@ impl Session {
                 ParsedResponse::UntaggedStatus {
                     status: Status::Bye,
                     ..
-                } => return Err(WireError::Interrupted),
+                } => return Err(WireError::Bye),
                 _ => {}
             }
         }
-        let mut payload = Zeroizing::new(Vec::new());
+        let payload_len = 1usize
+            .checked_add(user.len())
+            .and_then(|n| n.checked_add(1))
+            .and_then(|n| n.checked_add(password.len()))
+            .ok_or(WireError::Malformed)?;
+        let mut payload = Zeroizing::new(Vec::with_capacity(payload_len));
         payload.push(0);
         payload.extend_from_slice(user.as_bytes());
         payload.push(0);
         payload.extend_from_slice(password.as_bytes());
-        let encoded = zeroize::Zeroizing::new(
-            base64::engine::general_purpose::STANDARD
-                .encode(&payload)
-                .into_bytes(),
-        );
-        let mut line = Zeroizing::new(encoded.to_vec());
-        line.extend_from_slice(b"\r\n");
+        let encoded_len = payload_len
+            .checked_add(2)
+            .and_then(|n| n.checked_div(3))
+            .and_then(|n| n.checked_mul(4))
+            .ok_or(WireError::Malformed)?;
+        let line_len = encoded_len.checked_add(2).ok_or(WireError::Malformed)?;
+        let mut line = Zeroizing::new(vec![0u8; line_len]);
+        let written = base64::engine::general_purpose::STANDARD
+            .encode_slice(&payload, &mut line[..encoded_len])
+            .map_err(|_| WireError::Malformed)?;
+        if written != encoded_len {
+            return Err(WireError::Malformed);
+        }
+        line[encoded_len] = b'\r';
+        line[encoded_len + 1] = b'\n';
         self.write_line(&line)?;
         let tagged = self.read_tagged(&tag, |_| Ok(()))?;
         check_tagged(tagged, true)
@@ -592,9 +705,8 @@ impl Session {
         requested: &[u32],
     ) -> Result<Vec<Fetched>, WireError> {
         let tag = self.send_command(Command::UidFetch(set))?;
-        let mut records = Vec::new();
+        let mut records: BTreeMap<u32, Fetched> = BTreeMap::new();
         let mut answered: HashSet<u32> = HashSet::new();
-        let mut completed: HashSet<u32> = HashSet::new();
         let tagged = self.read_tagged(&tag, |response| {
             if let ParsedResponse::Fetch(record) = response
                 && let Some(uid) = record.uid
@@ -602,19 +714,18 @@ impl Session {
             {
                 answered.insert(uid);
                 if let Some(complete) = record.complete {
-                    completed.insert(uid);
-                    records.push(complete);
+                    records.insert(uid, complete);
                 }
             }
             Ok(())
         })?;
         check_tagged(tagged, false)?;
         for uid in requested {
-            if answered.contains(uid) && !completed.contains(uid) {
+            if answered.contains(uid) && !records.contains_key(uid) {
                 return Err(WireError::Malformed);
             }
         }
-        Ok(records)
+        Ok(records.into_values().collect())
     }
 
     pub(crate) fn logout(&mut self) {
@@ -633,7 +744,7 @@ impl Session {
                 Err(_) => break,
             }
         }
-        self.deadline = None;
+        self.clear_deadline();
     }
 }
 
