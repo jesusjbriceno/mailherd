@@ -2022,6 +2022,7 @@ dependencies = [
  "mailherd-engine",
  "mailherd-gmail",
  "mailherd-imap",
+ "mailherd-outlook",
  "mailherd-vault",
  "rusqlite",
  "serde",
