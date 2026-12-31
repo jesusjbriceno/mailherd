@@ -1,0 +1,45 @@
+name: "Propuesta / Feature request"
+description: "Propón una mejora o un caso de uso. / Suggest an improvement or a use case."
+title: "[Propuesta] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### Antes de empezar / Before you start
+
+        **No publiques** correo real, direcciones, tokens, archivos de cliente de Google ni configuraciones privadas. Usa datos ficticios como `example.org`.
+        **Never paste** real mail, addresses, tokens, Google client files or private settings. Use synthetic data such as `example.org`.
+
+        Si has encontrado una vulnerabilidad, no abras una incidencia: usa el [aviso privado de seguridad](https://github.com/jesusjbriceno/mailherd/security/advisories/new).
+        If you found a vulnerability, do not open an issue: use the [private security report](https://github.com/jesusjbriceno/mailherd/security/advisories/new).
+  - type: textarea
+    id: problem
+    attributes:
+      label: "Problema o caso de uso / Problem or use case"
+      description: "Explica qué necesitas y en qué situación. / Explain what you need and in which situation."
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "Propuesta / Proposal"
+      description: "Describe el resultado esperado. / Describe the expected outcome."
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: "Alternativas / Alternatives"
+      description: "Cuenta las opciones que consideraste. / List the options you considered."
+  - type: textarea
+    id: context
+    attributes:
+      label: "Contexto / Context"
+      description: "Añade proveedores, sistemas o paquetes relacionados. / Add related providers, systems or packages."
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: "Privacidad / Privacy"
+      options:
+        - label: "Confirmo que no incluí correo real, direcciones, tokens, archivos de cliente ni configuraciones privadas. / I confirm I included no real mail, addresses, tokens, client files or private settings."
+          required: true

@@ -7,34 +7,81 @@
 
 **Tu correo. Tus reglas. Tu infraestructura.**
 
-MailHerd es un proyecto de software libre para organizar varios buzones desde tu equipo y seguir usando tu cliente de correo habitual. Prevé integrar Gmail, Outlook e IMAP y funcionar sin servicios de IA.
+MailHerd es una aplicación de escritorio de software libre para entender y organizar varios buzones desde tu equipo mientras sigues usando tu cliente de correo habitual. No tiene un servidor propio y funciona sin servicios de IA.
 
-**En fase de diseño.** Hay documentación, recursos gráficos y un [ensayo de persistencia con datos sintéticos](docs/05-technology/mediciones.md). El [prototipo de escritorio](docs/11-environment/README.md) hace el inventario de cuatro cuentas inventadas. La conexión de solo lectura con Gmail está construida, y una primera cuenta real ya ha conectado, leído sus mensajes y retirado el acceso. El primer hito será una aplicación de escritorio instalable que haga un inventario de solo lectura de tus cuentas de Gmail. Empezará por Windows con [Rust y Tauri](docs/adr/0003-aplicacion-de-escritorio.md). Todavía no hay versiones para descargar.
+[English](README.md) · [Documentación](docs/README.md) · [Hoja de ruta](ROADMAP.md) · [Cambios](CHANGELOG.md) · [Contribuir](CONTRIBUTING.md) · [Seguridad](SECURITY.md)
 
-**Prueba el [prototipo de interfaz](docs/09-interface/README.md).** Abre [index.html](docs/09-interface/index.html) desde el clon local para explorar dos cuentas simuladas, revisar propuestas y editar reglas. Al recargar se reinicia la demo.
+![MailHerd en Windows con el inventario de dos de sus cuatro cuentas de ejemplo inventadas](docs/assets/inventario.png)
 
-Con Git y Node.js 24.24.0, ejecuta `npm run verify` o `node tools/verify.mjs` desde la raíz. No hace falta instalar paquetes. Consulta la [guía del entorno](docs/11-environment/README.md).
+> **Estado: desarrollo inicial.** La aplicación funciona en Windows y una cuenta real de Gmail ha completado su inventario. Todavía no hay descargas firmadas, así que hay que compilarla desde el código.
 
-Ejecuta `npm run poc` para comprobar la [especificación del inventario de solo lectura](docs/12-poc/README.md) con un proveedor en memoria.
+## Por qué
 
-El [borrador para conectar Gmail](docs/13-gmail/README.md) explica cómo habilitará cada persona sus cuentas.
+Ordenar años de correo suele obligarte a dar acceso a todos tus mensajes a un servicio ajeno o a repetir el mismo trabajo en cada cuenta. MailHerd lee cada cuenta desde tu equipo y muestra quién la llena. Las próximas versiones propondrán cambios que podrás revisar antes. Por ejemplo, si una tienda te envía una factura y una promoción el mismo día, MailHerd deberá explicar por qué protege la factura antes de proponerte limpiar la promoción.
 
-La [evaluación de proveedores](docs/03-providers/viabilidad.md) compara las capacidades documentadas y recoge las pruebas pendientes con cuentas simuladas.
+## Qué funciona hoy
 
-El [modelo de amenazas](docs/04-security/amenazas.md) y el [plan de pruebas de seguridad](docs/04-security/pruebas.md) describen las protecciones propuestas. Su implementación y verificación están pendientes.
+| Área | Estado |
+| --- | --- |
+| Inventario por cuenta: mensajes, hilos, leídos y sin leer, tamaño estimado y remitentes principales | Disponible |
+| Cuentas de ejemplo con datos inventados, para probar la aplicación sin conectar nada | Disponible |
+| Gmail de solo lectura, con un acceso separado para cada cuenta | Disponible en Windows. Probado con una cuenta real de 855 mensajes. Falta probar varias cuentas reales a la vez y buzones grandes |
+| Pausar, cerrar o sufrir un apagón y continuar después | Disponible |
+| Inventarios cifrados y credenciales protegidas | Disponible en Windows |
+| IMAP y Outlook | Previsto. IMAP será el primero |
+| Reglas, limpieza reversible y agentes | Previsto. Solo hay simulaciones locales con datos sintéticos |
+| macOS y Linux | Previsto. El motor se prueba en ellos, pero aún no se pueden conectar cuentas reales |
 
-La [arquitectura propuesta para el inventario](docs/06-architecture/arquitectura.md) describe cómo reanudar el trabajo tras una interrupción y comprobar el acceso a cada cuenta.
+## Privacidad desde el diseño
 
-El [modelo de capacidades](docs/07-capabilities/modelo.md) distingue permisos insuficientes, operaciones incompatibles, fallos temporales y capacidades desconocidas. Un ensayo local utiliza cuentas simuladas.
+- MailHerd solo pide a Google `gmail.metadata`. No puede leer el cuerpo de los mensajes ni cambiar tu correo, y no solicita los asuntos.
+- El inventario se guarda en tu equipo, cifrado con SQLCipher. Windows protege la clave y las credenciales de Gmail para tu usuario.
+- Tú creas tu propio acceso de Google, así que no pasa por un servicio compartido de MailHerd. La [guía de Gmail](docs/13-gmail/README.md) explica cada paso.
+- Esto no te protege de un programa malicioso que ya se ejecute con tu usuario. El [modelo de amenazas](docs/04-security/amenazas.md) describe los límites. No se ha hecho una auditoría de seguridad independiente.
 
-El [simulador local de reglas](docs/08-rules/pruebas.md) permite revisar propuestas sobre mensajes sintéticos. No puede modificar un buzón.
+## Compilar y probar
 
-El [laboratorio de agentes](docs/10-agents/contrato.md) prueba permisos por cuenta, informes agregados y borradores inactivos sin agentes ni modelos externos.
+El motor, el conector de Gmail, el almacén de credenciales y el servicio de cuentas son módulos de Rust. Necesitas Rust estable, un compilador de C, Perl y make.
 
-Una tienda puede enviarte una factura y una promoción el mismo día. MailHerd deberá explicar por qué protege la factura y mostrar la promoción como candidata a limpieza antes de cambiar nada.
+```sh
+git clone https://github.com/jesusjbriceno/mailherd.git
+cd mailherd
+cargo test --locked
+```
 
-[English](README.md) · [Documentación](docs/README.md) · [Hoja de ruta](ROADMAP.md) · [Contribuir](CONTRIBUTING.md) · [Seguridad](SECURITY.md)
+Estas pruebas usan servidores simulados y datos sintéticos. Nunca se conectan a un proveedor de correo.
+
+Para crear el instalador de Windows, instala la CLI de Tauri 2 y ejecuta esto desde `apps/desktop` en Windows:
+
+```sh
+tauri build --bundles nsis
+```
+
+El instalador no está firmado y Smart App Control puede bloquearlo. La [guía del entorno](docs/11-environment/README.md) recoge los requisitos y los límites conocidos.
+
+La comprobación de la documentación y los laboratorios de diseño necesitan Node.js 24.24.0 y ningún paquete. Ejecuta `npm run verify`.
+
+## Cómo se organiza
+
+| Ruta | Responsabilidad |
+| --- | --- |
+| [apps/desktop](apps/desktop/src/main.rs) | Aplicación Tauri y su ventana |
+| [crates/service](crates/service/src/lib.rs) | Cuentas, permisos y un hilo de lectura por cuenta |
+| [crates/gmail](crates/gmail/src/lib.rs) | Conector de Gmail de solo lectura y autorización |
+| [crates/engine](crates/engine/src/lib.rs) | Inventario reanudable sobre SQLite |
+| [crates/vault](crates/vault/src/lib.rs) | Credenciales protegidas por el sistema operativo |
+| [tools/bench](docs/12-poc/README.md) | Laboratorios sintéticos para diseñar el inventario, las reglas y los agentes |
+
+La [decisión sobre la aplicación de escritorio](docs/adr/0003-aplicacion-de-escritorio.md) explica por qué el proyecto usa Rust y Tauri.
+
+## Participar
+
+Puedes abrir incidencias y solicitudes de cambios en español o en inglés. Ayudan especialmente los detalles sobre proveedores, los casos reproducibles y las pruebas en otros sistemas. Nunca adjuntes correo real, direcciones, tokens ni archivos de cliente. Empieza por la [guía de contribución](CONTRIBUTING.md). Comunica las vulnerabilidades por el [canal privado](https://github.com/jesusjbriceno/mailherd/security/advisories/new).
+
+La mayor parte de la documentación detallada está en español.
+
+## Licencia
 
 El código y los recursos gráficos se distribuyen bajo [Apache-2.0](LICENSE). Para forks, atribución y uso de Argos, consulta la [política de marca](docs/02-brand/marca.md).
 
-Un proyecto de Universo Invisible. [Identidad visual de MailHerd](docs/02-brand/identidad.md)
+Un proyecto de Universo Invisible.

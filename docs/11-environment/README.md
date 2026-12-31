@@ -1,6 +1,6 @@
 # MH-P13 · Entorno reproducible
 
-Necesitas Git, Node.js 24.24.0 y un navegador moderno para revisar el panel. El laboratorio usa módulos integrados de Node. No requiere instalar paquetes, iniciar Docker, crear una base externa ni proporcionar credenciales. Esta versión de Node reproduce MH-P07 y no fija el lenguaje del producto.
+Necesitas Git, Node.js 24.24.0 y un navegador moderno para revisar el panel. El laboratorio usa módulos integrados de Node. No requiere instalar paquetes, iniciar Docker, crear una base externa ni proporcionar credenciales. Esta versión de Node reproduce MH-P07; el producto usa Rust, Tauri y SQLite según el [ADR 0003](../adr/0003-aplicacion-de-escritorio.md).
 
 ## Preparación
 
@@ -41,9 +41,13 @@ El [motor](../../crates/engine/src/lib.rs) y la [aplicación](../../apps/desktop
 
 | Comando | Efecto |
 | --- | --- |
-| `cargo test` | Prueba el motor, con cierres forzados de un proceso real. No necesita la interfaz. |
-| `cargo clippy --all-targets -- -D warnings` | Revisa el motor sin admitir avisos. |
+| `cargo fmt --all --check` | Comprueba el formato del código Rust. |
+| `cargo clippy --locked --all-targets -- -D warnings` | Revisa el código Rust sin admitir avisos. |
+| `cargo test --locked` | Prueba los módulos Rust, con cierres forzados de un proceso real. No necesita la interfaz. |
+| `cargo run -p mailherd-desktop` | Abre la aplicación de escritorio durante el desarrollo desde la raíz. |
 | `tauri build --bundles nsis` | Genera el instalador desde `apps/desktop` en Windows con la CLI de Tauri 2. |
+
+La aplicación de escritorio necesita las bibliotecas gráficas del sistema. En Windows usa WebView2; en Linux no compila sin GTK y WebKit, por lo que no se ha ejecutado allí.
 
 La compilación cruzada desde Linux con `x86_64-pc-windows-gnullvm` añade `--config tauri.gnullvm.conf.json`, que incluye la biblioteca de WebView2. Antes hay que ejecutar una vez `cargo build --release` para el mismo destino, porque ese paso genera la biblioteca. Es una vía de ensayo. El instalador no está firmado y Smart App Control puede bloquearlo.
 

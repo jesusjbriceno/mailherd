@@ -1,6 +1,6 @@
 # Conectar tus cuentas de Gmail
 
-**Borrador.** Una primera cuenta real ha conectado, ha leído sus mensajes y se ha desconectado. Falta probar con más cuentas y buzones más grandes. No hay ninguna versión publicada.
+**Probada con una cuenta real.** Una primera cuenta real ha conectado, ha leído sus mensajes y se ha desconectado. Falta probar con más cuentas a la vez y buzones más grandes. No hay ninguna versión publicada.
 
 Google exige revisar las aplicaciones públicas que leen el correo. Para que puedas usar MailHerd sin esperar a esa revisión, cada persona crea su propio acceso en el **modo personal** de Google. Es un acceso tuyo, y solo funciona con la cuenta que lo crea.
 

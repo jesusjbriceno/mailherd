@@ -4,7 +4,7 @@
 
 ## Trabajo y concurrencia
 
-Propuesta inicial de un recorrido activo por cuenta y de un escritor por base local. Un segundo inicio para la misma cuenta y alcance devuelve la referencia activa si el solicitante puede verla. Un ámbito incompatible requiere esperar o cancelar. Los trabajos pausados siguen ocupando el recorrido, sin reservar un ejecutor. Mantener el límite global de trabajo y los presupuestos de cuota por proveedor y cuenta separados. Alternar cuentas elegibles para que una espera no detenga las demás.
+Propuesta inicial de un recorrido activo por cuenta y de un escritor por base local; el [motor](../../crates/engine/src/lib.rs) la aplica. Un segundo inicio para la misma cuenta y alcance devuelve la referencia activa si el solicitante puede verla. Un ámbito incompatible requiere esperar o cancelar. Los trabajos pausados siguen ocupando el recorrido, sin reservar un ejecutor. Mantener el límite global de trabajo y los presupuestos de cuota por proveedor y cuenta separados. Alternar cuentas elegibles para que una espera no detenga las demás.
 
 | Estado | Salida permitida | Efecto |
 | --- | --- | --- |

@@ -1,6 +1,6 @@
 # MH-P06 · Modelo de amenazas de MailHerd
 
-Evaluación de diseño del 29 de diciembre de 2026. Los controles son propuestas pendientes de implementación y de [ensayos con simuladores](pruebas.md). Este documento no certifica una instalación. Para comunicar una vulnerabilidad sigue [SECURITY.md](../../SECURITY.md).
+Evaluación de diseño del 29 de diciembre de 2026. Algunos controles ya están implementados con pruebas automatizadas, como [SECURITY.md](../../SECURITY.md) indica; el resto sigue pendiente de implementación y de [ensayos con simuladores](pruebas.md). No hay una auditoría de seguridad independiente. Este documento no certifica una instalación. Para comunicar una vulnerabilidad sigue [SECURITY.md](../../SECURITY.md).
 
 ## Alcance y criterio de riesgo
 

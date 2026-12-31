@@ -1,6 +1,6 @@
 # MH-P08 · Arquitectura del inventario
 
-Propuesta de diseño para la primera prueba de concepto. El recorrido debe funcionar con una cuenta ficticia, un conector simulado y un cliente local. El primer hito funcional previsto es Gmail en solo lectura. Ningún conector real está disponible.
+Propuesta de diseño para la primera prueba de concepto. El recorrido debía funcionar con una cuenta ficticia, un conector simulado y un cliente local. Hoy el [motor](../../crates/engine/src/lib.rs) y la [aplicación de escritorio](../../apps/desktop/src/main.rs) siguen este diseño, y el conector de Gmail de solo lectura está implementado. Outlook e IMAP no tienen conector.
 
 - [Contratos de módulos y datos](contratos.md)
 - [Ejecución, recuperación y pruebas](sincronizacion.md)

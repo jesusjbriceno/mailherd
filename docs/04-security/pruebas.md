@@ -1,6 +1,6 @@
 # MH-P06 · Pruebas de seguridad propuestas
 
-Estado de los catorce escenarios: pendientes de implementación y ejecución. Complementan el [modelo de amenazas](amenazas.md) y el [protocolo de aceptación](../01-product/aceptacion.md). Los vínculos a MH-P02 indican la relación más próxima. Las comprobaciones adicionales de autorización, interfaz y construcción amplían el alcance original.
+Estado de los catorce escenarios: sin registro formal de ejecución. Hay pruebas automatizadas relacionadas en el código, pero ningún escenario consta como superado. Complementan el [modelo de amenazas](amenazas.md) y el [protocolo de aceptación](../01-product/aceptacion.md). Los vínculos a MH-P02 indican la relación más próxima. Las comprobaciones adicionales de autorización, interfaz y construcción amplían el alcance original.
 
 ## Preparación
 

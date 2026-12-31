@@ -2,7 +2,7 @@
 
 Abre [index.html](index.html) desde el clon local en un navegador moderno con JavaScript. No requiere instalar paquetes, iniciar un servidor ni conectar cuentas. El enlace al fichero en GitHub muestra código fuente. Las ilustraciones y el motor deben conservar sus rutas relativas en el clon.
 
-El prototipo utiliza HTML, CSS y JavaScript para validar los recorridos. No establece el framework del producto. La [identidad visual](../02-brand/identidad.md) aporta los SVG, la paleta y las familias tipográficas preferidas. Cuando no están instaladas se utiliza la fuente del sistema.
+El prototipo utiliza HTML, CSS y JavaScript para validar los recorridos. La [aplicación de escritorio](../adr/0003-aplicacion-de-escritorio.md) usa Rust y Tauri. La [identidad visual](../02-brand/identidad.md) aporta los SVG, la paleta y las familias tipográficas preferidas. Cuando no están instaladas se utiliza la fuente del sistema.
 
 ## Recorrido de revisión
 
