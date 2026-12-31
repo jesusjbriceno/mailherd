@@ -302,6 +302,10 @@ impl Vault {
         account_id: &str,
         credential: &OutlookCredential,
     ) -> Result<(), VaultError> {
+        // It could not be read back, and it would replace one that works.
+        if credential.client_id.is_empty() || credential.refresh_token.expose_secret().is_empty() {
+            return Err(VaultError::Protect);
+        }
         let stored = StoredOutlookCredential {
             version: OUTLOOK_FILE_VERSION,
             kind: OUTLOOK_KIND.to_string(),

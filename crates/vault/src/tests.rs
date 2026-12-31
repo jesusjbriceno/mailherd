@@ -689,3 +689,19 @@ fn default_protector_also_refuses_outlook_credentials() {
     );
     assert!(!dir.path().join(sha_hex("c")).exists());
 }
+
+#[test]
+fn an_empty_outlook_credential_never_replaces_a_working_one() {
+    let dir = TempDir::new();
+    let vault = Vault::with_protector(dir.path(), Box::new(FakeProtector::new()));
+    let working = outlook_credential("working");
+    vault.save_outlook("c", &working).expect("save");
+    let mut no_client = working.clone();
+    no_client.client_id.clear();
+    let mut no_token = working.clone();
+    no_token.refresh_token = Secret::default();
+    for empty in [no_client, no_token] {
+        assert_eq!(vault.save_outlook("c", &empty), Err(VaultError::Protect));
+        assert_eq!(vault.load_outlook("c"), Ok(Some(working.clone())));
+    }
+}
