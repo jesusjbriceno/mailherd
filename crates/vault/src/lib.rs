@@ -20,6 +20,8 @@ use zeroize::Zeroize;
 const FILE_VERSION: u32 = 1;
 const IMAP_FILE_VERSION: u32 = 1;
 const IMAP_KIND: &str = "imap";
+const OUTLOOK_FILE_VERSION: u32 = 1;
+const OUTLOOK_KIND: &str = "outlook";
 pub const DATABASE_KEY_FILE: &str = "database.key";
 const DATABASE_KEY_ENTROPY: &[u8] = b"mailherd.database-key.v1";
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
@@ -179,6 +181,23 @@ impl fmt::Debug for ImapCredential {
     }
 }
 
+/// Outlook account credential. The client id is public, but a token only
+/// works with the registration that obtained it.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct OutlookCredential {
+    pub client_id: String,
+    pub refresh_token: Secret,
+}
+
+impl fmt::Debug for OutlookCredential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OutlookCredential")
+            .field("client_id", &"<redacted>")
+            .field("refresh_token", &self.refresh_token)
+            .finish()
+    }
+}
+
 pub struct Vault {
     dir: PathBuf,
     protector: Box<dyn Protector>,
@@ -224,6 +243,22 @@ impl Drop for StoredImapCredential {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+struct StoredOutlookCredential {
+    version: u32,
+    kind: String,
+    client_id: String,
+    refresh_token: String,
+}
+
+impl Drop for StoredOutlookCredential {
+    fn drop(&mut self) {
+        self.kind.zeroize();
+        self.client_id.zeroize();
+        self.refresh_token.zeroize();
+    }
+}
+
 impl Vault {
     pub fn new(dir: impl Into<PathBuf>) -> Vault {
         let dir = dir.into();
@@ -244,13 +279,7 @@ impl Vault {
             client_secret: credential.client_secret.expose_secret().to_string(),
             refresh_token: credential.refresh_token.expose_secret().to_string(),
         };
-        let mut plaintext = serde_json::to_vec(&stored).map_err(|_| VaultError::Protect)?;
-        let protected = self.protector.protect(&plaintext, account_id.as_bytes());
-        plaintext.zeroize();
-        drop(stored);
-        let protected = protected?;
-
-        self.write_atomic(&self.path_for(account_id), &protected)
+        self.seal(account_id, &stored)
     }
 
     pub fn save_imap(
@@ -265,13 +294,28 @@ impl Vault {
             username: credential.username.clone(),
             password: credential.password.expose_secret().to_string(),
         };
-        let mut plaintext = serde_json::to_vec(&stored).map_err(|_| VaultError::Protect)?;
+        self.seal(account_id, &stored)
+    }
+
+    pub fn save_outlook(
+        &self,
+        account_id: &str,
+        credential: &OutlookCredential,
+    ) -> Result<(), VaultError> {
+        let stored = StoredOutlookCredential {
+            version: OUTLOOK_FILE_VERSION,
+            kind: OUTLOOK_KIND.to_string(),
+            client_id: credential.client_id.clone(),
+            refresh_token: credential.refresh_token.expose_secret().to_string(),
+        };
+        self.seal(account_id, &stored)
+    }
+
+    fn seal(&self, account_id: &str, stored: &impl Serialize) -> Result<(), VaultError> {
+        let mut plaintext = serde_json::to_vec(stored).map_err(|_| VaultError::Protect)?;
         let protected = self.protector.protect(&plaintext, account_id.as_bytes());
         plaintext.zeroize();
-        drop(stored);
-        let protected = protected?;
-
-        self.write_atomic(&self.path_for(account_id), &protected)
+        self.write_atomic(&self.path_for(account_id), &protected?)
     }
 
     fn write_atomic(&self, final_path: &Path, bytes: &[u8]) -> Result<(), VaultError> {
@@ -295,23 +339,23 @@ impl Vault {
     }
 
     pub fn load(&self, account_id: &str) -> Result<Option<Credential>, VaultError> {
-        let path = self.path_for(account_id);
-        let protected = match fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        let mut plaintext = self
-            .protector
-            .unprotect(&protected, account_id.as_bytes())?;
-        let parsed = parse_credential(&plaintext);
-        plaintext.zeroize();
-        parsed.map(Some)
+        self.unseal(account_id, parse_credential)
     }
 
     pub fn load_imap(&self, account_id: &str) -> Result<Option<ImapCredential>, VaultError> {
-        let path = self.path_for(account_id);
-        let protected = match fs::read(&path) {
+        self.unseal(account_id, parse_imap_credential)
+    }
+
+    pub fn load_outlook(&self, account_id: &str) -> Result<Option<OutlookCredential>, VaultError> {
+        self.unseal(account_id, parse_outlook_credential)
+    }
+
+    fn unseal<T>(
+        &self,
+        account_id: &str,
+        parse: fn(&[u8]) -> Result<T, VaultError>,
+    ) -> Result<Option<T>, VaultError> {
+        let protected = match fs::read(self.path_for(account_id)) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
@@ -319,7 +363,7 @@ impl Vault {
         let mut plaintext = self
             .protector
             .unprotect(&protected, account_id.as_bytes())?;
-        let parsed = parse_imap_credential(&plaintext);
+        let parsed = parse(&plaintext);
         plaintext.zeroize();
         parsed.map(Some)
     }
@@ -447,6 +491,22 @@ fn parse_imap_credential(plaintext: &[u8]) -> Result<ImapCredential, VaultError>
         host: std::mem::take(&mut stored.host),
         username: std::mem::take(&mut stored.username),
         password: Secret::new(std::mem::take(&mut stored.password)),
+    })
+}
+
+fn parse_outlook_credential(plaintext: &[u8]) -> Result<OutlookCredential, VaultError> {
+    let mut stored: StoredOutlookCredential =
+        serde_json::from_slice(plaintext).map_err(|_| VaultError::Unreadable)?;
+    if stored.version != OUTLOOK_FILE_VERSION
+        || stored.kind != OUTLOOK_KIND
+        || stored.client_id.is_empty()
+        || stored.refresh_token.is_empty()
+    {
+        return Err(VaultError::Unreadable);
+    }
+    Ok(OutlookCredential {
+        client_id: std::mem::take(&mut stored.client_id),
+        refresh_token: Secret::new(std::mem::take(&mut stored.refresh_token)),
     })
 }
 
