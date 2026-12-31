@@ -79,7 +79,7 @@ La versión 0.1.3, con la conexión a Gmail, superó el mismo recorrido desde la
 - el archivo de Google se elige con el selector del sistema,
 - durante la autorización se abre un único puerto en 127.0.0.1, que se cierra al cancelar sin dejar credenciales.
 
-La autorización completa con Google sigue pendiente de una cuenta real.
+Después, una cuenta real completó la autorización con Google, la lectura y la desconexión.
 
 ## Referencias
 

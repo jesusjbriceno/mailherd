@@ -22,7 +22,7 @@ Las versiones son objetivos de planificación. No se ha publicado una versión f
 | MH-P15 | Revisión independiente de MH-P00 a MH-P14 | Completada |
 | MH-P16 | [Aplicación de escritorio](docs/adr/0003-aplicacion-de-escritorio.md) y [acceso a Gmail](docs/13-gmail/README.md) | Decisión condicionada y borrador |
 | MH-P17 | [Motor en Rust](crates/engine/src/lib.rs) y [prototipo de escritorio](apps/desktop/src/main.rs) | Recuperación, actualización y desinstalación probadas en Windows. Falta la firma |
-| MH-P18 | [Conexión con Gmail de solo lectura](crates/service/src/lib.rs) y sus pantallas | Una cuenta real conecta y empieza su inventario. Falta comprobar uno completo y la desconexión |
+| MH-P18 | [Conexión con Gmail de solo lectura](crates/service/src/lib.rs) y sus pantallas | Una cuenta real conecta, lee sus mensajes y se desconecta. Falta probar varias cuentas y un buzón grande |
 
 ## Próxima tarea
 

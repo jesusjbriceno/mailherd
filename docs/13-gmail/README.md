@@ -1,6 +1,6 @@
 # Conectar tus cuentas de Gmail
 
-**Borrador.** Una primera cuenta real ya ha conectado y ha empezado su inventario. Falta comprobar un inventario completo y la retirada del acceso. No hay ninguna versión publicada.
+**Borrador.** Una primera cuenta real ha conectado, ha leído sus mensajes y se ha desconectado. Falta probar con más cuentas y buzones más grandes. No hay ninguna versión publicada.
 
 Google exige revisar las aplicaciones públicas que leen el correo. Para que puedas usar MailHerd sin esperar a esa revisión, cada persona crea su propio acceso en el **modo personal** de Google. Es un acceso tuyo, y solo funciona con la cuenta que lo crea.
 
@@ -19,6 +19,8 @@ Google exige revisar las aplicaciones públicas que leen el correo. Para que pue
 6. Vuelve a MailHerd y pulsa **Elegir archivo y conectar**.
 7. Autoriza el acceso en el navegador. MailHerd pedirá ver metadatos, como remitente, fecha y etiquetas. No pedirá leer el contenido ni modificar el correo.
 
+Google te enviará un correo de alerta de seguridad por el nuevo acceso. Puede llamarlo `personal-mode-app` en lugar de MailHerd. Es normal si acabas de hacer estos pasos.
+
 Después puedes borrar el archivo descargado. MailHerd guardará lo necesario con la protección de tu usuario del sistema.
 
 ## Si tienes muchas cuentas
@@ -35,6 +37,10 @@ Un proyecto creado en modo personal no puede convertirse en uno externo.
 | MailHerd dice que la API está desactivada | Repite el paso 5 en el mismo proyecto y espera unos minutos. |
 | El acceso deja de funcionar a los siete días | El proyecto está en modo de prueba. Usa el modo personal o publícalo en producción. |
 
+## Comparar con Gmail
+
+MailHerd cuenta mensajes. Gmail suele mostrar conversaciones, que pueden agrupar varios mensajes, así que su cifra puede ser menor. Para comparar los no leídos, busca `is:unread in:anywhere` en Gmail y suma los mensajes sin leer de cada conversación.
+
 ## Retirar el acceso
 
 Desconecta la cuenta en MailHerd. MailHerd pide a Google que retire el permiso, pero puede tardar en aplicarse. Compruébalo en [tu cuenta de Google](https://myaccount.google.com/connections) y elimínalo si sigue ahí.
@@ -49,8 +55,7 @@ Borra desde MailHerd los que no necesites, sobre todo en un equipo compartido. E
 
 ## Qué falta comprobar
 
-- Un inventario completo y la retirada del permiso al desconectar.
-- Si los mensajes leídos y sin leer coinciden con los de Gmail.
+- Un buzón grande y varias cuentas reales a la vez. En la primera cuenta, los mensajes sin leer coincidieron con Gmail y el permiso desapareció de Google al desconectar.
 - Qué partes del archivo son necesarias y cómo se protegen en cada sistema.
 - El límite de Google sobre copias permanentes de datos y su efecto en los informes guardados.
 
