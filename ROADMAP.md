@@ -26,7 +26,7 @@ Las versiones son objetivos de planificación. No se ha publicado una versión f
 
 ## Próxima tarea
 
-Completar el ensayo de Gmail con una sola cuenta: inventario entero y desconexión. Comprobar un paquete MSIX cuando esté disponible la cuenta de Microsoft Store.
+Probar varias cuentas reales a la vez y un buzón grande. Comprobar un paquete MSIX cuando esté disponible la cuenta de Microsoft Store.
 
 ## Hitos funcionales tentativos
 
