@@ -20,8 +20,9 @@ Para retomar el proyecto, lee en orden estos documentos.
 16. [Aplicación de escritorio](adr/0003-aplicacion-de-escritorio.md) explica por qué se eligen Rust y Tauri y qué falta por demostrar.
 17. [Conectar Gmail](13-gmail/README.md) es la guía para habilitar cada cuenta.
 18. [Conectar IMAP](14-imap/README.md) es la guía para añadir una cuenta IMAP.
-19. [Hoja de ruta](../ROADMAP.md) identifica la siguiente entrega.
-20. [Instrucciones para agentes](../AGENTS.md) recoge las reglas de trabajo y verificación.
+19. [Publicar en Microsoft Store](15-store/README.md) explica cómo se crea el paquete y qué falta para enviarlo.
+20. [Hoja de ruta](../ROADMAP.md) identifica la siguiente entrega.
+21. [Instrucciones para agentes](../AGENTS.md) recoge las reglas de trabajo y verificación.
 
 ## Código
 

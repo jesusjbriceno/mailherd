@@ -9,7 +9,7 @@
 
 MailHerd es una aplicación de escritorio de software libre para entender y organizar varios buzones desde tu equipo mientras sigues usando tu cliente de correo habitual. No tiene un servidor propio y funciona sin servicios de IA.
 
-[English](README.md) · [Documentación](docs/README.md) · [Hoja de ruta](ROADMAP.md) · [Cambios](CHANGELOG.md) · [Contribuir](CONTRIBUTING.md) · [Seguridad](SECURITY.md)
+[English](README.md) · [Documentación](docs/README.md) · [Hoja de ruta](ROADMAP.md) · [Cambios](CHANGELOG.md) · [Contribuir](CONTRIBUTING.md) · [Seguridad](SECURITY.md) · [Privacidad](PRIVACY.md)
 
 ![MailHerd en Windows con el inventario de dos de sus cuatro cuentas de ejemplo inventadas](docs/assets/inventario.png)
 
@@ -26,7 +26,7 @@ Ordenar años de correo suele obligarte a dar acceso a todos tus mensajes a un s
 | Inventario por cuenta: mensajes, hilos, leídos y sin leer, tamaño estimado y remitentes principales | Disponible |
 | Cuentas de ejemplo con datos inventados, para probar la aplicación sin conectar nada | Disponible |
 | Gmail de solo lectura, con un acceso separado para cada cuenta | Disponible en Windows. Probado con una cuenta real de 855 mensajes. Falta probar varias cuentas reales a la vez y buzones grandes |
-| IMAP de solo lectura, con contraseña de aplicación | Construido, sin demostrar todavía. Probado solo con un servidor simulado; su ventana no se ha ejecutado en Windows ni se ha usado una cuenta real |
+| IMAP de solo lectura, con contraseña de aplicación | En pruebas. La ventana funciona en Windows, pero la lectura solo se ha probado con un servidor simulado y no se ha usado una cuenta real |
 | Pausar, cerrar o sufrir un apagón y continuar después | Disponible |
 | Inventarios cifrados y credenciales protegidas | Disponible en Windows |
 | Outlook | Previsto |

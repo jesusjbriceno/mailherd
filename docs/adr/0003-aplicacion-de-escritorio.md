@@ -81,6 +81,20 @@ La versión 0.1.3, con la conexión a Gmail, superó el mismo recorrido desde la
 
 Después, una cuenta real completó la autorización con Google, la lectura y la desconexión.
 
+### Firma, 31 de diciembre
+
+Control de aplicaciones bloqueó también dentro de Windows Sandbox un instalador sin firma que esa misma mañana se había instalado allí. No se conoce la causa del cambio. Windows Sandbox deja de ser una vía fiable para probar instaladores sin firma.
+
+| Vía | Coste | Resultado para este proyecto |
+| --- | --- | --- |
+| Microsoft Store con MSIX | Gratis | **Elegida.** Microsoft firma el paquete y no hay avisos por falta de firma |
+| Certificado para código abierto de Certum | 49 € | Alternativa para la descarga directa. Windows puede avisar hasta que gane reputación |
+| SignPath Foundation | Gratis | Exige una versión ya publicada |
+| Certificado OV | 150 a 300 $ al año | Más caro, con los mismos avisos iniciales |
+| Azure Artifact Signing | Unos 10 $ al mes | No admite a particulares de la Unión Europea |
+
+Precios y condiciones consultados ese día. La guía de [publicación en la Store](../15-store/README.md) recoge los pasos y lo que falta.
+
 ## Referencias
 
 - [Instaladores de Tauri para Windows](https://v2.tauri.app/distribute/windows-installer/) · [Tauri y Microsoft Store](https://v2.tauri.app/distribute/microsoft-store/) · [Versiones del navegador integrado](https://v2.tauri.app/reference/webview-versions/)

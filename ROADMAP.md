@@ -24,12 +24,13 @@ Las versiones son objetivos de planificación. No se ha publicado una versión f
 | MH-P17 | [Motor en Rust](crates/engine/src/lib.rs) y [prototipo de escritorio](apps/desktop/src/main.rs) | Recuperación, actualización y desinstalación probadas en Windows. Falta la firma |
 | MH-P18 | [Conexión con Gmail de solo lectura](crates/service/src/lib.rs) y sus pantallas | Una cuenta real conecta, lee sus mensajes y se desconecta. Falta probar varias cuentas y un buzón grande |
 | MH-P19 | [Conexión IMAP de solo lectura](docs/14-imap/README.md) y sus pantallas | Conector y ventana terminados. Probados solo con un servidor simulado. Falta probar con una cuenta real |
+| MH-P20 | [Paquete para Microsoft Store](docs/15-store/README.md) | En preparación. Falta la cuenta de desarrollador y la identidad definitiva |
 
 ## Próxima tarea
 
-Probar el conector IMAP con una cuenta real en Windows. Después sigue Outlook, que exige registrar una aplicación en Microsoft.
+Preparar el paquete MSIX y enviarlo a Microsoft Store con audiencia privada. Con esa instalación firmada se probará el conector IMAP con una cuenta real. Después sigue Outlook, que exige registrar una aplicación en Microsoft.
 
-Queda pendiente probar varias cuentas reales de Gmail a la vez y un buzón grande, y comprobar un paquete MSIX cuando esté disponible la cuenta de Microsoft Store.
+Queda pendiente probar varias cuentas reales de Gmail a la vez y un buzón grande.
 
 ## Hitos funcionales tentativos
 

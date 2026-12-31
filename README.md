@@ -9,7 +9,7 @@
 
 MailHerd is an open-source desktop app for understanding and organizing several inboxes from your own computer while you keep your preferred mail client. It has no MailHerd server and works without an AI service.
 
-[Español](README.es.md) · [Documentation](docs/README.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+[Español](README.es.md) · [Documentation](docs/README.md) · [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Privacy](PRIVACY.md#mailherd-privacy-policy)
 
 ![MailHerd on Windows with the inventory of two of its four fictitious sample accounts](docs/assets/inventario.png)
 
@@ -26,7 +26,7 @@ Cleaning up years of mail usually means giving a third-party service access to e
 | Inventory by account: messages, threads, read and unread, estimated size and main senders | Available |
 | Sample accounts with fictitious data, to try the app without connecting anything | Available |
 | Gmail, read-only, with separate access for each account | Available on Windows. Tested with one real account of 855 messages. Several real accounts at once and large mailboxes still need testing |
-| IMAP, read-only, with an application password | Built, not proven yet. Tested only with a simulated server; its window has not been run on Windows and no real account has been used |
+| IMAP, read-only, with an application password | In testing. The window works on Windows, but reading has only been tested with a simulated server and no real account has been used |
 | Pause, close or lose power, then resume | Available |
 | Encrypted inventories and protected credentials | Available on Windows |
 | Outlook | Planned |
