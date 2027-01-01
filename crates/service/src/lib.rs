@@ -1737,13 +1737,25 @@ fn round(
     next
 }
 
-/// Lower case letter by letter, with one form of sigma. `str::to_lowercase`
-/// looks at the neighbours of a sigma, so a substring could stop matching.
+/// Unicode case folding, letter by letter: lower, upper and lower again joins
+/// the forms of sigma and turns a sharp s into "ss". `str::to_lowercase` looks
+/// at the neighbours, so a substring could stop matching. The dotless i is the
+/// one letter that folding keeps apart from its capital.
 fn fold_case(text: &str) -> String {
-    text.chars()
-        .flat_map(char::to_lowercase)
-        .map(|c| if c == 'ς' { 'σ' } else { c })
-        .collect()
+    let fold = |c: char| {
+        c.to_lowercase()
+            .flat_map(char::to_uppercase)
+            .flat_map(char::to_lowercase)
+    };
+    let mut folded = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == 'ı' {
+            folded.push(c);
+        } else {
+            folded.extend(fold(c));
+        }
+    }
+    folded
 }
 
 fn ensure_known_provider(provider: &str) -> Result<(), ServiceError> {

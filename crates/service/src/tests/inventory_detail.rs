@@ -472,7 +472,13 @@ fn search_ignores_case_letter_by_letter() {
     engine
         .ensure_started("A", "A", SAMPLE_PROVIDER, "r", SAMPLE_CUTOFF)
         .expect("start");
-    let senders = ["ΌΣΚΑΡ@x.test", "ΟΔΟΣ@x.test", "ẞ@x.test", "I@x.test"];
+    let senders = [
+        "ΌΣΚΑΡ@x.test",
+        "ΟΔΟΣ@x.test",
+        "ẞ@x.test",
+        "I@x.test",
+        "straße@x.test",
+    ];
     let rows = senders.iter().map(|s| meta(s, Some(s), None)).collect();
     commit(&engine, "A", rows, None);
     for (query, matches) in [
@@ -480,7 +486,10 @@ fn search_ignores_case_letter_by_letter() {
         ("όσκαρ", 1),
         ("οδοσ", 1),
         ("οδος", 1),
-        ("ß", 1),
+        ("ß@", 1),
+        ("ss@", 1),
+        ("STRASSE", 1),
+        ("STRAẞE", 1),
         ("i@", 1),
         ("ı", 0),
     ] {
