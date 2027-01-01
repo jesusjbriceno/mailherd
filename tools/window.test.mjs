@@ -13,7 +13,7 @@ function element() {
   return {
     dataset: {}, style: {}, children: [], value: '', textContent: '', innerHTML: '', listeners: {},
     // What `required min` mean in a browser for a number.
-    get validity() { return { valid: this.number ? Number(this.value) > 0 : true } },
+    get validity() { return { valid: this.number ? Number(this.value) >= 0.001 : true } },
     querySelector(selector) {
       if (!found.has(selector)) found.set(selector, element())
       return found.get(selector)
@@ -104,6 +104,18 @@ test('the result says that stars are unknown even when nothing would be archived
   assert.match(shown(answer({ protected: 3 })), warning)
   assert.match(shown(answer({ archive: 3 })), warning)
   assert.doesNotMatch(shown(answer({ archive: 3 }, { starredKnown: true })), warning)
+})
+test('the size is described as it was typed and its range is explained', async () => {
+  const page = openWindow(answer())
+  for (const [bytes, text] of [[209716, 'de menos de 0,2 MiB'], [1090520, 'de menos de 1,04 MiB'], [1049, 'de menos de 0,001 MiB']]) {
+    assert.equal(page.run('conditionText({ maxBytesExclusive: ' + bytes + ' })'), text)
+  }
+  page.field('limit').value = 'max'
+  page.field('size').value = '0.0005'
+  page.submit()
+  await settled()
+  assert.deepEqual(page.calls, [])
+  assert.match(page.document.querySelector('#rules-error').textContent, /entre 0,001 y 1\.048\.576 MiB/)
 })
 test('senders and rule texts are shown as text', () => {
   const page = openWindow(answer())

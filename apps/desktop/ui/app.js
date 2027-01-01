@@ -619,7 +619,7 @@ function readConditions(part, name) {
   const limit = control('size')
   const comparison = control('limit').value
   if (comparison) {
-    if (!limit.validity.valid) throw ruleProblem(name + ': escribe el límite de tamaño, un número mayor que 0.', limit)
+    if (!limit.validity.valid) throw ruleProblem(name + ': escribe el límite de tamaño, un número entre 0,001 y 1.048.576 MiB.', limit)
     // Sizes are whole bytes: the next one up keeps both comparisons exact.
     conditions.push({ [comparison === 'min' ? 'minBytes' : 'maxBytesExclusive']: Math.ceil(limit.value * mebibyte) })
   }
@@ -636,7 +636,8 @@ function readRules() {
   })
 }
 const ruleName = id => id.replace('regla-', 'Regla ')
-const mebibytes = bytes => (bytes / mebibyte).toLocaleString('es-ES', { maximumFractionDigits: 6 }) + ' MiB'
+/** Five decimals hide the byte rounded up, so the limit reads as it was typed. */
+const mebibytes = bytes => (bytes / mebibyte).toLocaleString('es-ES', { maximumFractionDigits: 5 }) + ' MiB'
 function conditionText(condition) {
   const [[kind, value]] = Object.entries(condition)
   return {
