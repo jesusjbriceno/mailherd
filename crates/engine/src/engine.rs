@@ -5,6 +5,8 @@ use crate::provider::{MailProvider, Metadata, ProviderError};
 use crate::report::{
     AccountDetailData, Report, ReportSummary, RunFigures, StepStatus, collapse_unknown,
 };
+use crate::rules::{MessageFact, Rule, compile_rules};
+use crate::simulation::{RuleSimulation, SimulationAccumulator};
 use crate::store::{SCHEMA_VERSION, Store};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::Serialize;
@@ -753,6 +755,71 @@ impl Engine {
             cause: run.cause,
             senders: figures.senders.clone(),
             periods: figures.periods.clone(),
+        })
+    }
+
+    /// Evaluates `rules` over one account's chosen run (published when not
+    /// connected and available, otherwise current) in a single read snapshot.
+    /// Rows are streamed and never stored or mutated.
+    pub fn simulate_rules(
+        &self,
+        _owner: &OwnerAccess,
+        account: &str,
+        rules: &[Rule],
+    ) -> Result<RuleSimulation, EngineError> {
+        let compiled = compile_rules(rules)?;
+        self.read(|tx| {
+            let info = load_account(tx, account)?;
+            let current = latest_run(tx, account)?;
+            let published = published_run(tx, account)?;
+            let from_published = info.state != "connected" && published.is_some();
+            let chosen = if from_published { published } else { current };
+            let Some(run) = chosen else {
+                return Ok(RuleSimulation::empty(account, &compiled));
+            };
+            let mut stmt = tx.prepare(
+                "SELECT sender, received, unread, estimated_bytes FROM messages WHERE run_id = ?1",
+            )?;
+            let mut rows = stmt.query([&run.run_id])?;
+            let mut acc = SimulationAccumulator::new(&compiled, run.cutoff);
+            while let Some(row) = rows.next()? {
+                let col_err = |i: usize, t: rusqlite::types::Type| {
+                    move |e: rusqlite::types::FromSqlError| {
+                        rusqlite::Error::FromSqlConversionFailure(i, t, Box::new(e))
+                    }
+                };
+                let sender = row
+                    .get_ref(0)?
+                    .as_str_or_null()
+                    .map_err(col_err(0, rusqlite::types::Type::Text))?;
+                let received = row
+                    .get_ref(1)?
+                    .as_i64_or_null()
+                    .map_err(col_err(1, rusqlite::types::Type::Integer))?;
+                let unread = row
+                    .get_ref(2)?
+                    .as_i64_or_null()
+                    .map_err(col_err(2, rusqlite::types::Type::Integer))?
+                    .map(|v| v != 0);
+                let estimated_bytes = row
+                    .get_ref(3)?
+                    .as_i64_or_null()
+                    .map_err(col_err(3, rusqlite::types::Type::Integer))?
+                    .map(|v| v as u64);
+                acc.observe(&MessageFact {
+                    sender,
+                    received,
+                    unread,
+                    estimated_bytes,
+                    starred: None,
+                });
+            }
+            Ok(acc.finish(
+                account,
+                run_status(&run.state),
+                run.state == "complete",
+                from_published,
+            ))
         })
     }
 

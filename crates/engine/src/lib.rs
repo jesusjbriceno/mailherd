@@ -12,6 +12,7 @@ mod engine;
 mod provider;
 mod report;
 mod rules;
+mod simulation;
 mod store;
 mod synthetic;
 
@@ -29,6 +30,10 @@ pub use rules::{
     Condition, MAX_CONDITIONS, MAX_RULE_TEXT_CHARS, MAX_RULES, MS_PER_DAY, MessageEval,
     MessageFact, MissingFields, Rule, RuleAction, RuleOutcome, RuleTrace, Tri, evaluate_message,
     validate_rules,
+};
+pub use simulation::{
+    MissingFieldCounts, OutcomeCounts, OutcomeExamples, RULE_EXAMPLES_LIMIT, RuleExample,
+    RuleSimulation, RuleStats,
 };
 pub use store::{DatabaseKind, database_kind};
 pub use synthetic::{Fault, SAMPLE_CUTOFF, SyntheticProvider, Trigger};
