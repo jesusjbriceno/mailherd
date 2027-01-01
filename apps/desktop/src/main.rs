@@ -22,7 +22,7 @@ const MAX_CLIENT_FILE: u64 = 64 * 1024;
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 
 /// The only pages the window may open.
-const PAGES: [(&str, &str); 3] = [
+const PAGES: [(&str, &str); 4] = [
     (
         "project",
         "https://console.cloud.google.com/auth/overview/personal",
@@ -32,6 +32,10 @@ const PAGES: [(&str, &str); 3] = [
         "https://console.cloud.google.com/apis/library/gmail.googleapis.com",
     ),
     ("connections", "https://myaccount.google.com/connections"),
+    (
+        "outlook-connections",
+        "https://account.live.com/consent/Manage",
+    ),
 ];
 
 #[derive(Serialize)]
@@ -40,6 +44,7 @@ struct Overview {
     items: Vec<OverviewItem>,
     authorizing: bool,
     authorizing_provider: Option<&'static str>,
+    outlook_available: bool,
 }
 
 #[tauri::command(async)]
@@ -48,6 +53,7 @@ fn overview(service: State<'_, Service>) -> Result<Overview, ServiceError> {
         items: service.overview()?,
         authorizing: service.authorizing(),
         authorizing_provider: service.authorizing_provider(),
+        outlook_available: service.outlook_available(),
     })
 }
 
@@ -114,6 +120,19 @@ fn add_imap(
 }
 
 #[tauri::command(async)]
+fn add_outlook(
+    app: AppHandle,
+    service: State<'_, Service>,
+    account: Option<&str>,
+) -> Result<(), ServiceError> {
+    let added = service.add_outlook(account);
+    // The browser is in front, or the window was closed meanwhile.
+    show(&app);
+    added.map(|_| ())
+}
+
+/// One connection at a time: this cancels the one in progress, of any provider.
+#[tauri::command(async)]
 fn cancel_gmail(service: State<'_, Service>) -> Result<(), ServiceError> {
     service.cancel_authorization()
 }
@@ -150,7 +169,7 @@ fn disconnect(
     service.disconnect(account)
 }
 
-/// Whether Google revoked the access, or null if it cannot be known.
+/// Whether the provider revoked the access, or null if it cannot be known.
 #[tauri::command(async)]
 fn delete_data(service: State<'_, Service>, account: &str) -> Result<Option<bool>, ServiceError> {
     service.delete_local_data(account)
@@ -307,6 +326,7 @@ fn main() {
             remove_samples,
             add_gmail,
             add_imap,
+            add_outlook,
             cancel_gmail,
             open_page,
             start,

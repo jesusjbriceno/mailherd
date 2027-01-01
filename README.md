@@ -29,7 +29,7 @@ Cleaning up years of mail usually means giving a third-party service access to e
 | IMAP, read-only, with an application password | In testing. The window works on Windows, but reading has only been tested with a simulated server and no real account has been used |
 | Pause, close or lose power, then resume | Available |
 | Encrypted inventories and protected credentials | Available on Windows |
-| Outlook | Planned |
+| Personal Outlook accounts, read-only | In development. The connector and the window have only been tested with a simulated server. Accounts cannot be connected until MailHerd is registered with Microsoft |
 | Rules, reversible cleanup and agents | Planned. Only local simulations with synthetic data exist |
 | macOS and Linux | Planned. The engine is tested there, but real accounts cannot be connected yet |
 
@@ -42,7 +42,7 @@ Cleaning up years of mail usually means giving a third-party service access to e
 
 ## Build and test
 
-The engine, Gmail connector, credential vault and account service are Rust crates. You need stable Rust, a C compiler, Perl and make.
+The engine, mail connectors, credential vault and account service are Rust crates. You need stable Rust, a C compiler, Perl and make.
 
 ```sh
 git clone https://github.com/jesusjbriceno/mailherd.git
@@ -70,6 +70,8 @@ The documentation checks and design labs need Node.js 24.24.0 and no packages. R
 | [crates/service](crates/service/src/lib.rs) | Accounts, permissions and one worker per account |
 | [crates/gmail](crates/gmail/src/lib.rs) | Read-only Gmail connector and authorization |
 | [crates/imap](crates/imap/src/lib.rs) | Read-only IMAP connector, tested with a simulated server |
+| [crates/outlook](crates/outlook/src/lib.rs) | Read-only Outlook connector, tested with a simulated server |
+| [crates/oauth](crates/oauth/src/lib.rs) | Secure browser return shared by Gmail and Outlook |
 | [crates/engine](crates/engine/src/lib.rs) | Resumable inventory on SQLite |
 | [crates/vault](crates/vault/src/lib.rs) | Credentials protected by the operating system |
 | [tools/bench](docs/12-poc/README.md) | Synthetic labs used to design inventory, rules and agents |

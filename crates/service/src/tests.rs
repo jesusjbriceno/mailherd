@@ -12,6 +12,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
 
+mod outlook;
+
 struct TempDir(PathBuf);
 
 impl TempDir {
@@ -2354,11 +2356,12 @@ fn service_with_imap(
     imap: &Arc<FakeImapConnector>,
     browser: &Arc<FakeBrowser>,
 ) -> Service {
-    Service::new_with_imap(
+    Service::new_with_connectors(
         engine,
         vault_at(dir.path()),
         connector.clone(),
         imap.clone(),
+        Arc::new(MicrosoftConnector::new("")),
         browser.clone(),
     )
 }
@@ -2553,11 +2556,12 @@ fn unsupported_protector_refuses_imap_before_connecting_like_gmail() {
     let connector = FakeConnector::new();
     let imap = FakeImapConnector::new();
     let browser = FakeBrowser::new();
-    let service = Service::new_with_imap(
+    let service = Service::new_with_connectors(
         engine,
         Vault::new(dir.vault_dir()),
         connector.clone(),
         imap.clone(),
+        Arc::new(MicrosoftConnector::new("")),
         browser.clone(),
     );
     let error = service

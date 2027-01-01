@@ -15,20 +15,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub use mailherd_engine::{AccountInfo, Report, SAMPLE_CUTOFF};
 pub use mailherd_vault::{
-    Credential, DATABASE_KEY_FILE, DatabaseKey, ImapCredential, Protector, Secret, Vault,
-    VaultError,
+    Credential, DATABASE_KEY_FILE, DatabaseKey, ImapCredential, OutlookCredential, Protector,
+    Secret, Vault, VaultError,
 };
 
 mod database;
 pub mod google;
 mod imap_connector;
+mod outlook_connector;
 pub use database::{open_service, open_service_with, reset_data, reset_data_with_vault};
 pub use google::{GoogleConnector, SystemBrowser};
 pub use imap_connector::ImapServerConnector;
+pub use outlook_connector::{MicrosoftConnector, OUTLOOK_CLIENT_ID};
 
 pub const SAMPLE_PROVIDER: &str = "synthetic";
 pub const GMAIL_PROVIDER: &str = "gmail";
 pub const IMAP_PROVIDER: &str = "imap";
+pub const OUTLOOK_PROVIDER: &str = "outlook";
 pub const SAMPLE_ACCOUNTS: [(&str, &str); 4] = [
     ("A", "Personal"),
     ("B", "Trabajo"),
@@ -100,11 +103,14 @@ pub enum ServiceError {
     UseGmail,
     #[error("use the Outlook connection instead")]
     UseOutlook,
+    /// This build has no Microsoft registration.
+    #[error("the Outlook connection is not available yet")]
+    OutlookUnavailable,
     #[error("unknown provider")]
     UnknownProvider,
     #[error("provider error")]
     Provider(#[from] ProviderError),
-    /// The attempt failed and Google could not be told to forget the new grant.
+    /// The attempt failed and the new grant stays at Google or Microsoft.
     #[error("{0}; the new grant is still live")]
     GrantKept(Box<ServiceError>),
     /// Nothing was revoked: the new grant may be the one of a connected account.
@@ -159,6 +165,7 @@ impl ServiceError {
             ServiceError::UnsupportedServer => "unsupported-server",
             ServiceError::UseGmail => "use-gmail",
             ServiceError::UseOutlook => "use-outlook",
+            ServiceError::OutlookUnavailable => "outlook-unavailable",
             ServiceError::UnknownProvider => "unknown-provider",
             ServiceError::Provider(error) => match error {
                 ProviderError::Quota { .. } => "quota",
@@ -278,6 +285,33 @@ pub trait ImapConnector: Send + Sync {
     fn provider(&self, credential: &ImapCredential) -> Result<Box<dyn MailProvider>, ServiceError>;
 }
 
+pub struct OutlookAuthorized {
+    pub credential: OutlookCredential,
+    /// Lowercase address that Microsoft states for the account.
+    pub address: String,
+    /// Microsoft granted something else than asked, so it cannot be used.
+    pub unexpected_scope: bool,
+}
+
+/// There is no revoke operation: Microsoft offers none for a single app, so
+/// the user removes the permission in their account page.
+pub trait OutlookConnector: Send + Sync {
+    /// False while this build has no Microsoft registration.
+    fn available(&self) -> bool;
+    /// Returns every grant obtained, even if cancelled or late.
+    fn authorize(
+        &self,
+        browser: &dyn BrowserOpener,
+        cancel: &(dyn Fn() -> bool + Sync),
+        timeout: Duration,
+    ) -> Result<OutlookAuthorized, ServiceError>;
+    fn provider(
+        &self,
+        credential: &OutlookCredential,
+        on_rotate: Box<dyn Fn(&Secret) -> bool + Send>,
+    ) -> Result<Box<dyn MailProvider>, ServiceError>;
+}
+
 struct PendingAuth {
     cancel: Arc<AtomicBool>,
     provider: &'static str,
@@ -295,6 +329,7 @@ struct Inner {
     vault: Arc<Vault>,
     connector: Arc<dyn GmailConnector>,
     imap_connector: Arc<dyn ImapConnector>,
+    outlook_connector: Arc<dyn OutlookConnector>,
     browser: Arc<dyn BrowserOpener>,
     workers: Mutex<HashMap<String, WorkerHandle>>,
     zombies: Mutex<Vec<JoinHandle<()>>>,
@@ -329,20 +364,22 @@ impl Service {
         connector: Arc<dyn GmailConnector>,
         browser: Arc<dyn BrowserOpener>,
     ) -> Service {
-        Service::new_with_imap(
+        Service::new_with_connectors(
             engine,
             vault,
             connector,
             Arc::new(ImapServerConnector),
+            Arc::new(MicrosoftConnector::new(OUTLOOK_CLIENT_ID)),
             browser,
         )
     }
 
-    pub fn new_with_imap(
+    pub fn new_with_connectors(
         engine: Engine,
         vault: Vault,
         connector: Arc<dyn GmailConnector>,
         imap_connector: Arc<dyn ImapConnector>,
+        outlook_connector: Arc<dyn OutlookConnector>,
         browser: Arc<dyn BrowserOpener>,
     ) -> Service {
         Service {
@@ -351,6 +388,7 @@ impl Service {
                 vault: Arc::new(vault),
                 connector,
                 imap_connector,
+                outlook_connector,
                 browser,
                 workers: Mutex::new(HashMap::new()),
                 zombies: Mutex::new(Vec::new()),
@@ -457,32 +495,8 @@ impl Service {
         if !self.inner.vault.credentials_supported() {
             return Err(ServiceError::Unsupported);
         }
-        let cancel = Arc::new(AtomicBool::new(false));
-        {
-            let mut pending = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
-            if pending.is_some() {
-                return Err(ServiceError::AuthorizationInProgress);
-            }
-            *pending = Some(PendingAuth {
-                cancel: cancel.clone(),
-                provider: GMAIL_PROVIDER,
-            });
-        }
-        let _guard = PendingGuard {
-            inner: self.inner.clone(),
-        };
-
-        let owner = self.inner.engine.owner_access();
-        let accounts_before = self.inner.engine.accounts(&owner).map_err(map_engine)?;
-        let reconnect_account = match reconnect {
-            Some(id) => Some(
-                accounts_before
-                    .iter()
-                    .find(|account| account.id == id && account.provider == GMAIL_PROVIDER)
-                    .ok_or(ServiceError::UnknownReconnect)?,
-            ),
-            None => None,
-        };
+        let (cancel, _guard) = self.claim_pending(GMAIL_PROVIDER)?;
+        let reconnect_account = self.reconnect_target(GMAIL_PROVIDER, reconnect)?;
 
         let timeout =
             Duration::from_millis(self.inner.authorization_timeout_ms.load(Ordering::SeqCst));
@@ -527,7 +541,10 @@ impl Service {
             }
         };
         let account_id = format!("gmail:{address}");
-        if reconnect_account.is_some_and(|expected| expected.id != account_id) {
+        if reconnect_account
+            .as_ref()
+            .is_some_and(|expected| expected.id != account_id)
+        {
             let revoked =
                 self.inner.discard_grant(&credential, Some(&account_id)) == Discarded::Revoked;
             return Err(ServiceError::AddressMismatch { revoked });
@@ -535,7 +552,7 @@ impl Service {
         // The browser step takes minutes: the account may have changed meanwhile.
         self.finish_connect(
             &account_id,
-            reconnect_account,
+            reconnect_account.as_ref(),
             &cancel,
             |error| ServiceError::GrantKept(Box::new(map_engine(error))),
             || {
@@ -543,7 +560,11 @@ impl Service {
                     self.inner.discard_grant(&credential, Some(&account_id)) == Discarded::Failed;
                 Err(ServiceError::AccountExists { kept })
             },
-            |exists| self.connect(&account_id, &address, &credential, exists),
+            |exists| {
+                self.connect(&account_id, &address, GMAIL_PROVIDER, exists, |vault| {
+                    vault.save(&account_id, &credential)
+                })
+            },
             |error| match self.inner.discard_grant(&credential, Some(&account_id)) {
                 Discarded::Failed => ServiceError::GrantKept(Box::new(error)),
                 Discarded::Revoked | Discarded::Shared => error,
@@ -584,33 +605,12 @@ impl Service {
         };
         let account_id = format!("imap:{host}:{address}");
 
-        let cancel = Arc::new(AtomicBool::new(false));
+        let (cancel, _guard) = self.claim_pending(IMAP_PROVIDER)?;
+        let reconnect_account = self.reconnect_target(IMAP_PROVIDER, reconnect)?;
+        if reconnect_account
+            .as_ref()
+            .is_some_and(|expected| expected.id != account_id)
         {
-            let mut pending = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
-            if pending.is_some() {
-                return Err(ServiceError::AuthorizationInProgress);
-            }
-            *pending = Some(PendingAuth {
-                cancel: cancel.clone(),
-                provider: IMAP_PROVIDER,
-            });
-        }
-        let _guard = PendingGuard {
-            inner: self.inner.clone(),
-        };
-
-        let owner = self.inner.engine.owner_access();
-        let accounts_before = self.inner.engine.accounts(&owner).map_err(map_engine)?;
-        let reconnect_account = match reconnect {
-            Some(id) => Some(
-                accounts_before
-                    .iter()
-                    .find(|account| account.id == id && account.provider == IMAP_PROVIDER)
-                    .ok_or(ServiceError::UnknownReconnect)?,
-            ),
-            None => None,
-        };
-        if reconnect_account.is_some_and(|expected| expected.id != account_id) {
             return Err(ServiceError::AddressMismatch { revoked: false });
         }
 
@@ -622,16 +622,136 @@ impl Service {
 
         self.finish_connect(
             &account_id,
-            reconnect_account,
+            reconnect_account.as_ref(),
             &cancel,
             map_engine,
             || Err(ServiceError::AccountExists { kept: false }),
-            |exists| self.connect_imap(&account_id, &address, &credential, exists),
+            |exists| {
+                self.connect(&account_id, &address, IMAP_PROVIDER, exists, |vault| {
+                    vault.save_imap(&account_id, &credential)
+                })
+            },
             |error| error,
         )
     }
 
-    /// Shared S12 order for both providers after the network or browser step:
+    /// True when this build can connect Outlook accounts.
+    pub fn outlook_available(&self) -> bool {
+        self.inner.outlook_connector.available()
+    }
+
+    pub fn add_outlook(&self, reconnect: Option<&str>) -> Result<AccountInfo, ServiceError> {
+        if !self.outlook_available() {
+            return Err(ServiceError::OutlookUnavailable);
+        }
+        if !self.inner.vault.credentials_supported() {
+            return Err(ServiceError::Unsupported);
+        }
+        let (cancel, _guard) = self.claim_pending(OUTLOOK_PROVIDER)?;
+        let reconnect_account = self.reconnect_target(OUTLOOK_PROVIDER, reconnect)?;
+        let timeout =
+            Duration::from_millis(self.inner.authorization_timeout_ms.load(Ordering::SeqCst));
+        let started = Instant::now();
+        let OutlookAuthorized {
+            credential,
+            address,
+            unexpected_scope,
+        } = {
+            let cancel_flag = cancel.clone();
+            let is_cancelled = move || cancel_flag.load(Ordering::SeqCst);
+            self.inner.outlook_connector.authorize(
+                self.inner.browser.as_ref(),
+                &is_cancelled,
+                timeout,
+            )?
+        };
+        let account_id = format!("{OUTLOOK_PROVIDER}:{address}");
+        // The permission is one per person and app: a connected account that
+        // uses it explains why it stays, any other case must be told.
+        let in_use = || {
+            self.account_info(&account_id)
+                .is_ok_and(|account| account.state == "connected")
+        };
+        let kept = |error: ServiceError| {
+            if in_use() {
+                error
+            } else {
+                ServiceError::GrantKept(Box::new(error))
+            }
+        };
+        if unexpected_scope {
+            return Err(ServiceError::ScopeMismatch { revoked: false });
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return Err(kept(ServiceError::Cancelled));
+        }
+        if started.elapsed() >= timeout {
+            return Err(kept(ServiceError::TimedOut));
+        }
+        if reconnect_account
+            .as_ref()
+            .is_some_and(|expected| expected.id != account_id)
+        {
+            return Err(ServiceError::AddressMismatch { revoked: in_use() });
+        }
+        self.finish_connect(
+            &account_id,
+            reconnect_account.as_ref(),
+            &cancel,
+            |error| ServiceError::GrantKept(Box::new(map_engine(error))),
+            || Err(ServiceError::AccountExists { kept: false }),
+            |exists| {
+                self.connect(&account_id, &address, OUTLOOK_PROVIDER, exists, |vault| {
+                    vault.save_outlook(&account_id, &credential)
+                })
+            },
+            kept,
+        )
+    }
+
+    /// Takes the only connection slot until the guard is dropped.
+    fn claim_pending(
+        &self,
+        provider: &'static str,
+    ) -> Result<(Arc<AtomicBool>, PendingGuard), ServiceError> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut pending = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.is_some() {
+            return Err(ServiceError::AuthorizationInProgress);
+        }
+        *pending = Some(PendingAuth {
+            cancel: cancel.clone(),
+            provider,
+        });
+        Ok((
+            cancel,
+            PendingGuard {
+                inner: self.inner.clone(),
+            },
+        ))
+    }
+
+    /// The account to reconnect, which must exist and be of this provider.
+    fn reconnect_target(
+        &self,
+        provider: &str,
+        reconnect: Option<&str>,
+    ) -> Result<Option<AccountInfo>, ServiceError> {
+        let Some(id) = reconnect else {
+            return Ok(None);
+        };
+        let owner = self.inner.engine.owner_access();
+        self.inner
+            .engine
+            .accounts(&owner)
+            .map_err(map_engine)?
+            .into_iter()
+            .find(|account| account.id == id && account.provider == provider)
+            .map(Some)
+            .ok_or(ServiceError::UnknownReconnect)
+    }
+
+    /// Shared S12 order for every provider after the network or browser step:
     /// lock, re-read, generation check, connect, and undo on failure.
     #[allow(clippy::too_many_arguments)]
     fn finish_connect(
@@ -701,49 +821,23 @@ impl Service {
         &self,
         id: &str,
         address: &str,
-        credential: &Credential,
+        provider: &'static str,
         exists: bool,
+        save: impl FnOnce(&Vault) -> Result<(), VaultError>,
     ) -> Result<(), ServiceError> {
         let inner = &self.inner;
         inner.retire_worker(id);
-        inner.save_credential(id, credential).map_err(map_vault)?;
+        inner.with_vault(save).map_err(map_vault)?;
         if !exists {
             inner
                 .engine
-                .add_account(id, address, GMAIL_PROVIDER, None)
+                .add_account(id, address, provider, None)
                 .map_err(map_engine)?;
         }
         inner.engine.authorize(id, None).map_err(map_engine)?;
         inner
             .engine
-            .start_inventory(id, &inner.next_request_id(GMAIL_PROVIDER), now_ms())
-            .map_err(map_engine)?;
-        self.spawn_worker_for(&self.account_info(id)?)
-    }
-
-    /// Saves the IMAP credential before the account can use it.
-    fn connect_imap(
-        &self,
-        id: &str,
-        address: &str,
-        credential: &ImapCredential,
-        exists: bool,
-    ) -> Result<(), ServiceError> {
-        let inner = &self.inner;
-        inner.retire_worker(id);
-        inner
-            .save_imap_credential(id, credential)
-            .map_err(map_vault)?;
-        if !exists {
-            inner
-                .engine
-                .add_account(id, address, IMAP_PROVIDER, None)
-                .map_err(map_engine)?;
-        }
-        inner.engine.authorize(id, None).map_err(map_engine)?;
-        inner
-            .engine
-            .start_inventory(id, &inner.next_request_id(IMAP_PROVIDER), now_ms())
+            .start_inventory(id, &inner.next_request_id(provider), now_ms())
             .map_err(map_engine)?;
         self.spawn_worker_for(&self.account_info(id)?)
     }
@@ -782,7 +876,7 @@ impl Service {
         ensure_known_provider(&info.provider)?;
         let cutoff = match info.provider.as_str() {
             SAMPLE_PROVIDER => SAMPLE_CUTOFF,
-            GMAIL_PROVIDER | IMAP_PROVIDER => now_ms(),
+            GMAIL_PROVIDER | IMAP_PROVIDER | OUTLOOK_PROVIDER => now_ms(),
             _ => return Err(ServiceError::UnknownProvider),
         };
         self.inner
@@ -865,7 +959,7 @@ impl Service {
                     cause: revoked.err().map(|error| error.code()),
                 })
             }
-            IMAP_PROVIDER | SAMPLE_PROVIDER => {
+            IMAP_PROVIDER | OUTLOOK_PROVIDER | SAMPLE_PROVIDER => {
                 let _guard = self
                     .inner
                     .vault_lock
@@ -885,12 +979,20 @@ impl Service {
 
     /// Disconnects first when needed and tells whether Google revoked the grant.
     /// `None`: it was already disconnected, so the grant may still be live.
+    /// Outlook never answers true: only the user can remove that permission.
     pub fn delete_local_data(&self, account: &str) -> Result<Option<bool>, ServiceError> {
         let _accounts = self.inner.lock_accounts();
         let info = self.account_info(account)?;
         ensure_known_provider(&info.provider)?;
         let revoked = match info.provider.as_str() {
             GMAIL_PROVIDER => {
+                if info.state == "disconnected" {
+                    None
+                } else {
+                    Some(self.disconnect_locked(account)?.revoked)
+                }
+            }
+            OUTLOOK_PROVIDER => {
                 if info.state == "disconnected" {
                     None
                 } else {
@@ -983,10 +1085,21 @@ impl Service {
                 self.inner.spawn_worker(&info.id, provider, stop, false)
             }
             IMAP_PROVIDER => {
-                let credential =
-                    self.load_saved_credential(info, |inner| inner.load_imap_credential(&info.id))?;
+                let credential = self.load_saved_credential(info, |inner| {
+                    inner.with_vault(|vault| vault.load_imap(&info.id))
+                })?;
                 let stop = Arc::new(AtomicBool::new(false));
                 let provider = self.inner.build_imap_provider(&credential, stop.clone())?;
+                self.inner.spawn_worker(&info.id, provider, stop, false)
+            }
+            OUTLOOK_PROVIDER => {
+                let credential = self.load_saved_credential(info, |inner| {
+                    inner.with_vault(|vault| vault.load_outlook(&info.id))
+                })?;
+                let stop = Arc::new(AtomicBool::new(false));
+                let provider =
+                    self.inner
+                        .build_outlook_provider(&info.id, &credential, stop.clone())?;
                 self.inner.spawn_worker(&info.id, provider, stop, false)
             }
             _ => Err(ServiceError::UnknownProvider),
@@ -1106,33 +1219,53 @@ impl Inner {
         }
     }
 
-    fn save_credential(&self, account: &str, credential: &Credential) -> Result<(), VaultError> {
+    fn with_vault<T>(
+        &self,
+        work: impl FnOnce(&Vault) -> Result<T, VaultError>,
+    ) -> Result<T, VaultError> {
         let _guard = self.vault_lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.vault.save(account, credential)
+        work(&self.vault)
     }
 
     fn load_credential(&self, account: &str) -> Result<Option<Credential>, VaultError> {
-        let _guard = self.vault_lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.vault.load(account)
+        self.with_vault(|vault| vault.load(account))
     }
 
     fn delete_credential(&self, account: &str) -> Result<(), VaultError> {
-        let _guard = self.vault_lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.vault.delete(account)
+        self.with_vault(|vault| vault.delete(account))
     }
 
-    fn save_imap_credential(
-        &self,
+    /// Saves a replaced refresh token, even while paused, but only over the
+    /// credential this worker knows: after disconnecting or reconnecting there
+    /// is another one, or none.
+    fn rotation_saver<C: Clone + PartialEq + Send + 'static>(
+        self: &Arc<Self>,
         account: &str,
-        credential: &ImapCredential,
-    ) -> Result<(), VaultError> {
-        let _guard = self.vault_lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.vault.save_imap(account, credential)
-    }
-
-    fn load_imap_credential(&self, account: &str) -> Result<Option<ImapCredential>, VaultError> {
-        let _guard = self.vault_lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.vault.load_imap(account)
+        credential: &C,
+        load: fn(&Vault, &str) -> Result<Option<C>, VaultError>,
+        save: fn(&Vault, &str, &C) -> Result<(), VaultError>,
+        with_refresh: fn(&C, &Secret) -> C,
+    ) -> Box<dyn Fn(&Secret) -> bool + Send> {
+        let last = Mutex::new(credential.clone());
+        let inner = self.clone();
+        let account = account.to_string();
+        Box::new(move |new_refresh: &Secret| -> bool {
+            let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+            let updated = with_refresh(&last, new_refresh);
+            let saved = inner
+                .with_vault(|vault| {
+                    let known = load(vault, &account)?.is_some_and(|saved| saved == *last);
+                    if known {
+                        save(vault, &account, &updated)?;
+                    }
+                    Ok(known)
+                })
+                .unwrap_or(false);
+            if saved {
+                *last = updated;
+            }
+            saved
+        })
     }
 
     fn build_gmail_provider(
@@ -1141,27 +1274,40 @@ impl Inner {
         credential: &Credential,
         stop: Arc<AtomicBool>,
     ) -> Result<Box<dyn MailProvider>, ServiceError> {
-        let last = Mutex::new(credential.clone());
-        let inner = self.clone();
-        let account = account.to_string();
-        // Saved even while paused, but only over the credential this worker knows:
-        // after disconnecting or reconnecting there is another one, or none.
-        let on_rotate = Box::new(move |new_refresh: &Secret| -> bool {
-            let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
-            let updated = Credential {
-                refresh_token: new_refresh.clone(),
+        let on_rotate = self.rotation_saver(
+            account,
+            credential,
+            Vault::load,
+            Vault::save,
+            |last, refresh_token| Credential {
+                refresh_token: refresh_token.clone(),
                 ..last.clone()
-            };
-            let _guard = inner.vault_lock.lock().unwrap_or_else(|e| e.into_inner());
-            let known = matches!(inner.vault.load(&account), Ok(Some(saved))
-                if saved.client_id == last.client_id && saved.refresh_token == last.refresh_token);
-            let saved = known && inner.vault.save(&account, &updated).is_ok();
-            if saved {
-                *last = updated;
-            }
-            saved
-        });
+            },
+        );
         let provider = self.connector.provider(credential, on_rotate)?;
+        Ok(Box::new(ControlledProvider {
+            inner: provider,
+            stop,
+        }))
+    }
+
+    fn build_outlook_provider(
+        self: &Arc<Self>,
+        account: &str,
+        credential: &OutlookCredential,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Box<dyn MailProvider>, ServiceError> {
+        let on_rotate = self.rotation_saver(
+            account,
+            credential,
+            Vault::load_outlook,
+            Vault::save_outlook,
+            |last, refresh_token| OutlookCredential {
+                refresh_token: refresh_token.clone(),
+                ..last.clone()
+            },
+        );
+        let provider = self.outlook_connector.provider(credential, on_rotate)?;
         Ok(Box::new(ControlledProvider {
             inner: provider,
             stop,
@@ -1434,7 +1580,7 @@ fn round(
 
 fn ensure_known_provider(provider: &str) -> Result<(), ServiceError> {
     match provider {
-        SAMPLE_PROVIDER | GMAIL_PROVIDER | IMAP_PROVIDER => Ok(()),
+        SAMPLE_PROVIDER | GMAIL_PROVIDER | IMAP_PROVIDER | OUTLOOK_PROVIDER => Ok(()),
         _ => Err(ServiceError::UnknownProvider),
     }
 }

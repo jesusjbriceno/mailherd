@@ -21,8 +21,9 @@ Para retomar el proyecto, lee en orden estos documentos.
 17. [Conectar Gmail](13-gmail/README.md) es la guía para habilitar cada cuenta.
 18. [Conectar IMAP](14-imap/README.md) es la guía para añadir una cuenta IMAP.
 19. [Publicar en Microsoft Store](15-store/README.md) explica cómo se crea el paquete y qué falta para enviarlo.
-20. [Hoja de ruta](../ROADMAP.md) identifica la siguiente entrega.
-21. [Instrucciones para agentes](../AGENTS.md) recoge las reglas de trabajo y verificación.
+20. [Conectar Outlook](16-outlook/README.md) explica cómo se añadirá una cuenta personal y qué falta para poder hacerlo.
+21. [Hoja de ruta](../ROADMAP.md) identifica la siguiente entrega.
+22. [Instrucciones para agentes](../AGENTS.md) recoge las reglas de trabajo y verificación.
 
 ## Código
 
@@ -30,6 +31,8 @@ Para retomar el proyecto, lee en orden estos documentos.
 - [crates/service](../crates/service/src/lib.rs): cuentas, permisos y un hilo de lectura por cuenta.
 - [crates/gmail](../crates/gmail/src/lib.rs): conector de Gmail de solo lectura y autorización OAuth.
 - [crates/imap](../crates/imap/src/lib.rs): conector IMAP de solo lectura, probado con un servidor simulado.
+- [crates/outlook](../crates/outlook/src/lib.rs): conector de Outlook de solo lectura, probado con un servidor simulado.
+- [crates/oauth](../crates/oauth/src/lib.rs): retorno del navegador que comparten Gmail y Outlook.
 - [crates/engine](../crates/engine/src/lib.rs): inventario reanudable sobre SQLite.
 - [crates/vault](../crates/vault/src/lib.rs): credenciales y clave del inventario protegidas por el sistema operativo.
 

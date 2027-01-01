@@ -4,7 +4,7 @@ Evaluación de diseño del 29 de diciembre de 2026. Algunos controles ya están 
 
 ## Alcance y criterio de riesgo
 
-La primera operación es inventariar una cuenta de correo, de Gmail o IMAP. Aunque el proveedor deniegue escrituras, un informe por remitente puede revelar relaciones personales y un token o una contraseña robados pueden permitir consultas fuera de MailHerd. Proteger tanto el buzón remoto como las copias locales, incluidas las temporales.
+La primera operación es inventariar una cuenta de correo, de Gmail, IMAP u Outlook. Aunque el proveedor deniegue escrituras, un informe por remitente puede revelar relaciones personales y un token o una contraseña robados pueden permitir consultas fuera de MailHerd. Proteger tanto el buzón remoto como las copias locales, incluidas las temporales.
 
 Se consideran errores del operador, fallos de red o disco, remitentes hostiles, usuarios o agentes con acceso parcial, servicios externos comprometidos y artefactos manipulados. El proceso autorizado debe poder tratar ciertos datos en claro. Si se compromete el administrador del sistema o el proceso en ejecución, el cifrado en reposo por sí solo no garantiza confidencialidad. En ese caso se debe aislar la instalación y reconstruir la confianza desde un entorno limpio.
 

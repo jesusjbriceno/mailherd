@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-add-outlook"
+description = "Enables the add_outlook command without any pre-configured scope."
+commands.allow = ["add_outlook"]
+
+[[permission]]
+identifier = "deny-add-outlook"
+description = "Denies the add_outlook command without any pre-configured scope."
+commands.deny = ["add_outlook"]

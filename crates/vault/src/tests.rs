@@ -611,3 +611,97 @@ fn default_protector_also_refuses_imap_credentials() {
         .expect("fake save");
     assert_eq!(vault.load_imap(account), Err(VaultError::Unsupported));
 }
+
+fn outlook_credential(label: &str) -> OutlookCredential {
+    OutlookCredential {
+        client_id: format!("client-{label}"),
+        refresh_token: Secret::new(format!("refresh-{label}")),
+    }
+}
+
+#[test]
+fn outlook_credential_round_trip_is_protected_and_redacted() {
+    let dir = TempDir::new();
+    let (protector, captured) = FakeProtector::capturing();
+    let vault = Vault::with_protector(dir.path(), Box::new(protector));
+    let account = "outlook:owner@example.org";
+    let expected = outlook_credential("sentinel");
+    vault.save_outlook(account, &expected).expect("save");
+    let value: serde_json::Value = serde_json::from_slice(&captured.lock().unwrap()).expect("json");
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "version": 1,
+            "kind": "outlook",
+            "client_id": "client-sentinel",
+            "refresh_token": "refresh-sentinel",
+        })
+    );
+    let on_disk = fs::read(dir.path().join(sha_hex(account))).expect("read file");
+    assert!(!String::from_utf8_lossy(&on_disk).contains("sentinel"));
+    assert!(!format!("{expected:?}").contains("sentinel"));
+    assert_eq!(vault.load_outlook(account), Ok(Some(expected)));
+
+    // Another account cannot open it, and a new token replaces the old one.
+    assert_eq!(vault.load_outlook("outlook:other@example.org"), Ok(None));
+    let rotated = outlook_credential("rotated");
+    vault.save_outlook(account, &rotated).expect("replace");
+    assert_eq!(vault.load_outlook(account), Ok(Some(rotated)));
+    vault.delete(account).expect("delete");
+    assert_eq!(vault.load_outlook(account), Ok(None));
+}
+
+#[test]
+fn outlook_credentials_never_load_as_another_kind() {
+    let dir = TempDir::new();
+    let vault = Vault::with_protector(dir.path(), Box::new(FakeProtector::new()));
+    vault.save("a", &credential("one")).expect("gmail");
+    vault.save_imap("b", &imap_credential("one")).expect("imap");
+    vault
+        .save_outlook("c", &outlook_credential("one"))
+        .expect("outlook");
+    assert_eq!(vault.load_outlook("a"), Err(VaultError::Unreadable));
+    assert_eq!(vault.load_outlook("b"), Err(VaultError::Unreadable));
+    assert_eq!(vault.load("c"), Err(VaultError::Unreadable));
+    assert_eq!(vault.load_imap("c"), Err(VaultError::Unreadable));
+
+    let bad_files: [&[u8]; 4] = [
+        br#"{"version":2,"kind":"outlook","client_id":"c","refresh_token":"r"}"#,
+        br#"{"version":1,"kind":"imap","client_id":"c","refresh_token":"r"}"#,
+        br#"{"version":1,"kind":"outlook","client_id":"","refresh_token":"r"}"#,
+        br#"{"version":1,"kind":"outlook","client_id":"c","refresh_token":""}"#,
+    ];
+    for bad in bad_files {
+        let protected = FakeProtector::new().protect(bad, b"c").expect("protect");
+        fs::write(dir.path().join(sha_hex("c")), protected).expect("write");
+        assert_eq!(vault.load_outlook("c"), Err(VaultError::Unreadable));
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn default_protector_also_refuses_outlook_credentials() {
+    let dir = TempDir::new();
+    let vault = Vault::new(dir.path());
+    assert_eq!(
+        vault.save_outlook("c", &outlook_credential("one")),
+        Err(VaultError::Unsupported)
+    );
+    assert!(!dir.path().join(sha_hex("c")).exists());
+}
+
+#[test]
+fn an_empty_outlook_credential_never_replaces_a_working_one() {
+    let dir = TempDir::new();
+    let vault = Vault::with_protector(dir.path(), Box::new(FakeProtector::new()));
+    let working = outlook_credential("working");
+    vault.save_outlook("c", &working).expect("save");
+    let mut no_client = working.clone();
+    no_client.client_id.clear();
+    let mut no_token = working.clone();
+    no_token.refresh_token = Secret::default();
+    for empty in [no_client, no_token] {
+        assert_eq!(vault.save_outlook("c", &empty), Err(VaultError::Protect));
+        assert_eq!(vault.load_outlook("c"), Ok(Some(working.clone())));
+    }
+}

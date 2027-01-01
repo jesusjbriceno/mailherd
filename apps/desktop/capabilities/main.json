@@ -3,7 +3,7 @@
   "description": "Closed list of operations for the main window",
   "windows": ["main"],
   "permissions": [
-    "allow-overview", "allow-setup-sample", "allow-remove-samples", "allow-add-gmail", "allow-add-imap", "allow-cancel-gmail", "allow-open-page",
+    "allow-overview", "allow-setup-sample", "allow-remove-samples", "allow-add-gmail", "allow-add-imap", "allow-add-outlook", "allow-cancel-gmail", "allow-open-page",
     "allow-start", "allow-pause", "allow-resume", "allow-disconnect", "allow-delete-data", "allow-quit"
   ]
 }

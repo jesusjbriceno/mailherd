@@ -7,6 +7,7 @@ const COMMANDS: &[&str] = &[
     "remove_samples",
     "add_gmail",
     "add_imap",
+    "add_outlook",
     "cancel_gmail",
     "open_page",
     "start",

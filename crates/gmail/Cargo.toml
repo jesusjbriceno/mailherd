@@ -8,6 +8,7 @@ description = "Read-only Gmail metadata provider for MailHerd"
 [dependencies]
 httpdate = "1"
 mailherd-engine = { path = "../engine" }
+mailherd-oauth = { path = "../oauth" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde_json = "1"
 ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }

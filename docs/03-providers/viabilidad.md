@@ -1,6 +1,6 @@
 # MH-P05 · Viabilidad del inventario de correo
 
-Revisión documental del 29 de diciembre de 2026. Alcance de [MH-P02](../01-product/requisitos.md) y su [protocolo de aceptación](../01-product/aceptacion.md). Las operaciones descritas son candidatas para simulación. Después se implementaron conectores de solo lectura para Gmail e IMAP; IMAP solo se ha probado con un servidor simulado. Outlook no tiene conector. Esta revisión no incluye mediciones remotas ni cuentas verificadas.
+Revisión documental del 29 de diciembre de 2026. Alcance de [MH-P02](../01-product/requisitos.md) y su [protocolo de aceptación](../01-product/aceptacion.md). Las operaciones descritas son candidatas para simulación. Después se implementaron conectores de solo lectura para Gmail, IMAP y Outlook; los de IMAP y Outlook solo se han probado con un servidor simulado. Esta revisión no incluye mediciones remotas ni cuentas verificadas.
 
 ## Conclusión para el primer hito
 
@@ -50,6 +50,7 @@ Fuentes de Google · [permisos](https://developers.google.com/workspace/gmail/ap
 
 ## Outlook · distinguir inventario puntual y sincronización
 
+- El [conector actual](../16-outlook/README.md) solo admite cuentas personales y recorre cada carpeta con delta, no `/me/messages`: ese listado pagina por posición y podría saltarse mensajes si se borra alguno durante la lectura.
 - En una cuenta personal o profesional autorizada, probar `/me/messages` con `$select=id,conversationId,from,receivedDateTime,isRead,parentFolderId`. Evitar permisos de aplicación para todos los buzones. El listado puede incluir elementos eliminados. Documentar las carpetas incluidas antes de comparar cifras con Gmail.
 - Enviar `Prefer: IdType="ImmutableId"` en cada solicitud, incluidas las páginas y delta. El identificador predeterminado puede cambiar al mover un mensaje. El inmutable tiene alcance de buzón y puede cambiar al pasar a un buzón de archivo o al reimportar.
 - Para un inventario continuo, recorrer la jerarquía de carpetas autorizadas y comenzar directamente con una ronda delta por carpeta. Conciliar altas y bajas de carpetas. Seguir la URL completa de nextLink sin reconstruir el salto y confirmar deltaLink solo al terminar la ronda. Una página vacía con continuación no cierra el recorrido.

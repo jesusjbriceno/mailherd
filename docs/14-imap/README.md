@@ -14,7 +14,7 @@ IMAP es el sistema que usan muchos proveedores para leer el buzón desde un clie
 
 **Una contraseña IMAP permite entrar en todo tu buzón, aunque MailHerd solo lea.** Crea una contraseña de aplicación en tu proveedor y úsala solo aquí. Se guarda protegida en este equipo.
 
-Gmail tiene su propia conexión con permisos de solo lectura. Si tienes Gmail, usa **Añadir cuenta de Gmail**; no escribas aquí un servidor de Gmail. Outlook todavía no se puede conectar y tendrá su propia conexión más adelante.
+Gmail tiene su propia conexión con permisos de solo lectura. Si tienes Gmail, usa **Añadir cuenta de Gmail**; no escribas aquí un servidor de Gmail. Outlook tiene [su propia conexión](../16-outlook/README.md), que todavía no se puede usar.
 
 ## Cómo conectar
 
@@ -53,7 +53,7 @@ Los inventarios guardados quedan en la carpeta de tu usuario, cifrados con una c
 | --- | --- |
 | MailHerd rechaza los datos antes de conectar. | Revisa la dirección, el servidor y que la contraseña no esté vacía. No uses espacios ni caracteres de control. |
 | Has escrito un servidor de Gmail. | Usa **Añadir cuenta de Gmail**. Gmail tiene su propia conexión. |
-| Has escrito un servidor de Outlook. | Outlook tendrá su propia conexión más adelante. Todavía no se puede conectar. |
+| Has escrito un servidor de Outlook. | Outlook tiene [su propia conexión](../16-outlook/README.md). Todavía no se puede usar. |
 | Este sistema no puede guardar la contraseña protegida. | Usa Windows. En otros sistemas no se pueden conectar cuentas. |
 | El certificado del servidor no es válido o no coincide con su nombre. | Escribe el nombre exacto del servidor que te da tu proveedor. No continúes si no coincide. |
 | No se ha podido conectar con el servidor. | Revisa el nombre del servidor, la conexión a internet y que el servidor use el puerto 993 con cifrado. |

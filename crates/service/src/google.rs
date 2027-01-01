@@ -89,11 +89,7 @@ impl GmailConnector for GoogleConnector {
     ) -> Result<Box<dyn MailProvider>, ServiceError> {
         let client = client_from_credential(credential);
         let tokens = OAuthTokens::new(client, gmail_secret(&credential.refresh_token));
-        let saving = SavingTokens {
-            inner: tokens,
-            last: Secret::new(credential.refresh_token.expose_secret()),
-            on_rotate,
-        };
+        let saving = SavingTokens::new(tokens, &credential.refresh_token, on_rotate);
         Ok(Box::new(GmailProvider::new(saving)))
     }
 
@@ -103,17 +99,41 @@ impl GmailConnector for GoogleConnector {
     }
 }
 
-struct SavingTokens {
-    inner: OAuthTokens,
+/// Tokens whose refresh token the server may replace at any time.
+pub(crate) trait RotatingTokens {
+    fn current(&self) -> &str;
+}
+
+impl RotatingTokens for OAuthTokens {
+    fn current(&self) -> &str {
+        self.refresh_token().expose_secret()
+    }
+}
+
+/// Saves a replaced refresh token before its access token is used.
+pub(crate) struct SavingTokens<T> {
+    inner: T,
     last: Secret,
     on_rotate: Box<dyn Fn(&Secret) -> bool + Send>,
 }
 
-impl SavingTokens {
+impl<T: RotatingTokens> SavingTokens<T> {
+    pub(crate) fn new(
+        inner: T,
+        refresh_token: &Secret,
+        on_rotate: Box<dyn Fn(&Secret) -> bool + Send>,
+    ) -> SavingTokens<T> {
+        SavingTokens {
+            inner,
+            last: refresh_token.clone(),
+            on_rotate,
+        }
+    }
+
     fn check_rotation(&mut self) -> Result<(), ProviderError> {
-        let current = self.inner.refresh_token();
-        if current.expose_secret() != self.last.expose_secret() {
-            let rotated = Secret::new(current.expose_secret());
+        let current = self.inner.current();
+        if current != self.last.expose_secret() {
+            let rotated = Secret::new(current);
             if (self.on_rotate)(&rotated) {
                 self.last = rotated;
             } else {
@@ -122,11 +142,12 @@ impl SavingTokens {
         }
         Ok(())
     }
-}
 
-impl TokenSource for SavingTokens {
-    fn access_token(&mut self) -> Result<String, ProviderError> {
-        let token = self.inner.access_token();
+    pub(crate) fn read(
+        &mut self,
+        read: impl FnOnce(&mut T) -> Result<String, ProviderError>,
+    ) -> Result<String, ProviderError> {
+        let token = read(&mut self.inner);
         let saved = self.check_rotation();
         match token {
             Ok(token) => {
@@ -135,22 +156,20 @@ impl TokenSource for SavingTokens {
             }
             Err(error) => Err(error),
         }
+    }
+}
+
+impl TokenSource for SavingTokens<OAuthTokens> {
+    fn access_token(&mut self) -> Result<String, ProviderError> {
+        self.read(|tokens| tokens.access_token())
     }
 
     fn refresh(&mut self) -> Result<String, ProviderError> {
-        let token = self.inner.refresh();
-        let saved = self.check_rotation();
-        match token {
-            Ok(token) => {
-                saved?;
-                Ok(token)
-            }
-            Err(error) => Err(error),
-        }
+        self.read(|tokens| tokens.refresh())
     }
 }
 
-fn map_oauth_error(error: OAuthError) -> ServiceError {
+pub(crate) fn map_oauth_error(error: OAuthError) -> ServiceError {
     match error {
         OAuthError::WebClient => ServiceError::WebClient,
         OAuthError::InvalidFile => ServiceError::InvalidClientFile,

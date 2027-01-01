@@ -29,7 +29,7 @@ Ordenar años de correo suele obligarte a dar acceso a todos tus mensajes a un s
 | IMAP de solo lectura, con contraseña de aplicación | En pruebas. La ventana funciona en Windows, pero la lectura solo se ha probado con un servidor simulado y no se ha usado una cuenta real |
 | Pausar, cerrar o sufrir un apagón y continuar después | Disponible |
 | Inventarios cifrados y credenciales protegidas | Disponible en Windows |
-| Outlook | Previsto |
+| Cuentas personales de Outlook, de solo lectura | En desarrollo. El conector y la ventana solo se han probado con un servidor simulado. No se puede conectar hasta registrar MailHerd en Microsoft |
 | Reglas, limpieza reversible y agentes | Previsto. Solo hay simulaciones locales con datos sintéticos |
 | macOS y Linux | Previsto. El motor se prueba en ellos, pero aún no se pueden conectar cuentas reales |
 
@@ -42,7 +42,7 @@ Ordenar años de correo suele obligarte a dar acceso a todos tus mensajes a un s
 
 ## Compilar y probar
 
-El motor, el conector de Gmail, el almacén de credenciales y el servicio de cuentas son módulos de Rust. Necesitas Rust estable, un compilador de C, Perl y make.
+El motor, los conectores de correo, el almacén de credenciales y el servicio de cuentas son módulos de Rust. Necesitas Rust estable, un compilador de C, Perl y make.
 
 ```sh
 git clone https://github.com/jesusjbriceno/mailherd.git
@@ -70,6 +70,8 @@ La comprobación de la documentación y los laboratorios de diseño necesitan No
 | [crates/service](crates/service/src/lib.rs) | Cuentas, permisos y un hilo de lectura por cuenta |
 | [crates/gmail](crates/gmail/src/lib.rs) | Conector de Gmail de solo lectura y autorización |
 | [crates/imap](crates/imap/src/lib.rs) | Conector IMAP de solo lectura, probado con un servidor simulado |
+| [crates/outlook](crates/outlook/src/lib.rs) | Conector de Outlook de solo lectura, probado con un servidor simulado |
+| [crates/oauth](crates/oauth/src/lib.rs) | Retorno seguro del navegador que comparten Gmail y Outlook |
 | [crates/engine](crates/engine/src/lib.rs) | Inventario reanudable sobre SQLite |
 | [crates/vault](crates/vault/src/lib.rs) | Credenciales protegidas por el sistema operativo |
 | [tools/bench](docs/12-poc/README.md) | Laboratorios sintéticos para diseñar el inventario, las reglas y los agentes |
