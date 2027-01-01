@@ -24,6 +24,7 @@ Cleaning up years of mail usually means giving a third-party service access to e
 | Area | Status |
 | --- | --- |
 | Inventory by account: messages, threads, read and unread, estimated size and main senders | Available |
+| Detail of one account or all of them together: every sender, with search, and messages by month | Available. Measured with simulated mailboxes of 200,000 messages; a large real mailbox still needs testing |
 | Sample accounts with fictitious data, to try the app without connecting anything | Available |
 | Gmail, read-only, with separate access for each account | Available on Windows. Tested with one real account of 855 messages. Several real accounts at once and large mailboxes still need testing |
 | IMAP, read-only, with an application password | In testing. The window works on Windows, but reading has only been tested with a simulated server and no real account has been used |

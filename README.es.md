@@ -24,6 +24,7 @@ Ordenar años de correo suele obligarte a dar acceso a todos tus mensajes a un s
 | Área | Estado |
 | --- | --- |
 | Inventario por cuenta: mensajes, hilos, leídos y sin leer, tamaño estimado y remitentes principales | Disponible |
+| Detalle de una cuenta o de todas juntas: todos los remitentes, con buscador, y mensajes por mes | Disponible. Medido con buzones simulados de 200.000 mensajes; falta probar un buzón grande real |
 | Cuentas de ejemplo con datos inventados, para probar la aplicación sin conectar nada | Disponible |
 | Gmail de solo lectura, con un acceso separado para cada cuenta | Disponible en Windows. Probado con una cuenta real de 855 mensajes. Falta probar varias cuentas reales a la vez y buzones grandes |
 | IMAP de solo lectura, con contraseña de aplicación | En pruebas. La ventana funciona en Windows, pero la lectura solo se ha probado con un servidor simulado y no se ha usado una cuenta real |
