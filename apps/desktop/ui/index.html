@@ -15,6 +15,27 @@
     <button class="btn" data-command="quit">Salir por completo</button>
   </header>
   <main id="content"></main>
+  <main id="detail" hidden>
+    <div class="title">
+      <button class="btn" data-command="close_detail">Volver al inventario</button>
+      <h1 id="detail-title" tabindex="-1"></h1>
+      <div id="detail-state"></div>
+    </div>
+    <div class="grid">
+      <section class="card pad" aria-labelledby="detail-senders-title">
+        <h2 id="detail-senders-title">Remitentes</h2>
+        <label class="labels" for="detail-search">Buscar remitente</label>
+        <input id="detail-search" type="search" maxlength="200" autocomplete="off" spellcheck="false">
+        <p id="detail-count" role="status"></p>
+        <ol id="detail-senders" class="senders"></ol>
+      </section>
+      <section class="card pad" aria-labelledby="detail-months-title">
+        <h2 id="detail-months-title">Mensajes por mes</h2>
+        <p>Fechas en UTC. No aparecen los meses sin mensajes.</p>
+        <div id="detail-months"></div>
+      </section>
+    </div>
+  </main>
   <p id="toast" role="status"></p>
   <dialog id="confirm" class="card pad" aria-labelledby="confirm-title" aria-describedby="confirm-text">
     <form method="dialog">

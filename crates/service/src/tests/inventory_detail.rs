@@ -536,6 +536,7 @@ fn detail_sums_every_figure_and_orders_months_and_senders() {
     let all = service.detail(None, None).expect("detail");
     assert_eq!((all.processed, all.threads, all.read), (6, 6, 6));
     assert_eq!((all.estimated_bytes, all.known), (1536, 6));
+    assert!(all.accounts.iter().all(|a| a.cutoff == SAMPLE_CUTOFF));
     assert_eq!(all.senders[0].sender.as_deref(), Some("z@example.test"));
     let months: Vec<_> = all
         .periods

@@ -224,6 +224,8 @@ pub struct DetailAccount {
     pub from_published: bool,
     pub status: String,
     pub complete: bool,
+    /// Reference cutoff in UTC milliseconds; zero before the first inventory.
+    pub cutoff: i64,
     pub processed: u64,
 }
 
@@ -538,6 +540,7 @@ impl Service {
                 from_published: d.from_published,
                 status: d.status,
                 complete: d.complete,
+                cutoff: d.cutoff,
                 processed: d.processed,
             });
         }

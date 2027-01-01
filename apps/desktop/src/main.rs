@@ -4,8 +4,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use mailherd_service::{
-    BrowserOpener, DisconnectResult, ImapRequest, OverviewItem, Secret, Service, ServiceError,
-    SystemBrowser, open_service, reset_data,
+    BrowserOpener, DisconnectResult, ImapRequest, InventoryDetail, OverviewItem, Secret, Service,
+    ServiceError, SystemBrowser, open_service, reset_data,
 };
 use serde::Serialize;
 use std::fs::File;
@@ -55,6 +55,16 @@ fn overview(service: State<'_, Service>) -> Result<Overview, ServiceError> {
         authorizing_provider: service.authorizing_provider(),
         outlook_available: service.outlook_available(),
     })
+}
+
+/// Read-only: senders and months of one account, or of all of them added up.
+#[tauri::command(async)]
+fn detail(
+    service: State<'_, Service>,
+    account: Option<String>,
+    query: Option<String>,
+) -> Result<InventoryDetail, ServiceError> {
+    service.detail(account.as_deref(), query.as_deref())
 }
 
 #[tauri::command(async)]
@@ -322,6 +332,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             overview,
+            detail,
             setup_sample,
             remove_samples,
             add_gmail,

@@ -174,7 +174,8 @@ fn overview_light(engine: &Engine) -> usize {
     serde_json::to_vec(&items).expect("json").len()
 }
 
-/// Old full-report overview, kept for comparison.
+/// Full reports for every account. They now reuse the cached figures, so this
+/// compares answers, not the cost of the scans the overview used to repeat.
 fn overview_full(engine: &Engine) -> usize {
     let owner = engine.owner_access();
     let items: Vec<_> = engine

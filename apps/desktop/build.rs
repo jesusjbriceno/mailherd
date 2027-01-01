@@ -3,6 +3,7 @@ use std::{fs, path::Path};
 /// The only operations the window may request.
 const COMMANDS: &[&str] = &[
     "overview",
+    "detail",
     "setup_sample",
     "remove_samples",
     "add_gmail",
