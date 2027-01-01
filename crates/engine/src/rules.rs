@@ -110,8 +110,8 @@ pub struct MessageEval {
 }
 
 enum CompiledCondition {
-    Sender { lower: String, ascii: bool },
-    Domain { lower: String, ascii: bool },
+    Sender(String),
+    Domain(String),
     MinAgeDays(i64),
     Unread(bool),
     MinBytes(u64),
@@ -123,15 +123,11 @@ impl CompiledCondition {
         Ok(match cond {
             Condition::Sender(text) => {
                 check_text(text)?;
-                let lower = text.to_lowercase();
-                let ascii = lower.is_ascii();
-                CompiledCondition::Sender { lower, ascii }
+                CompiledCondition::Sender(fold_case(text))
             }
             Condition::Domain(text) => {
                 check_text(text)?;
-                let lower = text.to_lowercase();
-                let ascii = lower.is_ascii();
-                CompiledCondition::Domain { lower, ascii }
+                CompiledCondition::Domain(fold_case(text))
             }
             Condition::MinAgeDays(days) => CompiledCondition::MinAgeDays(i64::from(*days)),
             Condition::Unread(v) => CompiledCondition::Unread(*v),
@@ -148,15 +144,15 @@ impl CompiledCondition {
         missing: &mut MissingFields,
     ) -> Tri {
         match self {
-            CompiledCondition::Sender { lower, ascii } => match msg.sender {
-                Some(s) if !s.trim().is_empty() => Tri::from_bool(eq_ignore_case(s, lower, *ascii)),
+            CompiledCondition::Sender(folded) => match msg.sender {
+                Some(s) if !s.trim().is_empty() => Tri::from_bool(eq_ignore_case(s, folded)),
                 _ => {
                     missing.sender = true;
                     Tri::Unknown
                 }
             },
-            CompiledCondition::Domain { lower, ascii } => match domain {
-                Some(d) => Tri::from_bool(eq_ignore_case(d, lower, *ascii)),
+            CompiledCondition::Domain(folded) => match domain {
+                Some(d) => Tri::from_bool(eq_ignore_case(d, folded)),
                 None => {
                     missing.domain = true;
                     Tri::Unknown
@@ -280,12 +276,35 @@ fn combine_all(a: Tri, b: Tri) -> Tri {
     }
 }
 
-fn eq_ignore_case(actual: &str, expected_lower: &str, expected_ascii: bool) -> bool {
-    if actual.is_ascii() && expected_ascii {
-        actual.eq_ignore_ascii_case(expected_lower)
+/// Compares with a text already folded. Plain ASCII needs no copy of the text:
+/// it folds to ASCII, so it never equals a folded text that has other letters.
+fn eq_ignore_case(actual: &str, folded: &str) -> bool {
+    if actual.is_ascii() {
+        actual.eq_ignore_ascii_case(folded)
     } else {
-        actual.to_lowercase() == expected_lower
+        fold_case(actual) == folded
     }
+}
+
+/// Unicode case folding, letter by letter: lower, upper and lower again joins
+/// the forms of sigma and turns a sharp s into "ss". `str::to_lowercase` looks
+/// at the neighbours, so a substring could stop matching. The dotless i is the
+/// one letter that folding keeps apart from its capital.
+pub fn fold_case(text: &str) -> String {
+    let fold = |c: char| {
+        c.to_lowercase()
+            .flat_map(char::to_uppercase)
+            .flat_map(char::to_lowercase)
+    };
+    let mut folded = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == 'ı' {
+            folded.push(c);
+        } else {
+            folded.extend(fold(c));
+        }
+    }
+    folded
 }
 
 pub(crate) fn extract_domain(sender: Option<&str>) -> Option<&str> {

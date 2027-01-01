@@ -29,7 +29,7 @@ pub use report::{
 pub use rules::{
     Condition, MAX_CONDITIONS, MAX_RULE_TEXT_CHARS, MAX_RULES, MS_PER_DAY, MessageEval,
     MessageFact, MissingFields, Rule, RuleAction, RuleOutcome, RuleTrace, Tri, evaluate_message,
-    validate_rules,
+    fold_case, validate_rules,
 };
 pub use simulation::{
     MissingFieldCounts, OutcomeCounts, OutcomeExamples, RULE_EXAMPLES_LIMIT, RuleExample,

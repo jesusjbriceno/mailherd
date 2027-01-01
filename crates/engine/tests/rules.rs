@@ -469,3 +469,56 @@ fn validation_rejects_invalid_sets_without_echoing_user_text() {
         assert!(!msg.contains(&too_long), "{name} leaked long text");
     }
 }
+
+#[test]
+fn protection_uses_unicode_case_folding_not_only_lowercase() {
+    for (rule_text, mail_text) in [
+        ("Σ@example.org", "ς@example.org"),
+        ("ς@example.org", "σ@example.org"),
+        ("straße@example.org", "STRASSE@EXAMPLE.ORG"),
+        // A letter outside ASCII can fold to one inside it, on either side.
+        ("\u{212a}ate@example.org", "kate@example.org"),
+        ("kate@example.org", "\u{212a}ATE@example.org"),
+    ] {
+        let sender = |text: &str| vec![Condition::Sender(text.into())];
+        let domain = |text: &str| vec![Condition::Domain(text.replace("@example.org", ""))];
+        let host = format!("a@{}", mail_text.split('@').next().unwrap());
+        for (when, from) in [
+            (sender(rule_text), mail_text),
+            (domain(rule_text), host.as_str()),
+        ] {
+            let rules = [
+                rule("protect", RuleAction::Protect, when),
+                rule(
+                    "archive",
+                    RuleAction::Archive,
+                    vec![Condition::MinAgeDays(1)],
+                ),
+            ];
+            let message = MessageFact {
+                sender: Some(from),
+                ..offer()
+            };
+            assert_eq!(
+                evaluate_message(&rules, &message, CUTOFF).unwrap().outcome,
+                RuleOutcome::Protected,
+                "{rule_text} against {from}"
+            );
+        }
+    }
+    let other = [rule(
+        "archive",
+        RuleAction::Archive,
+        vec![Condition::Sender("ı@example.org".into())],
+    )];
+    for from in ["i@example.org", "I@example.org"] {
+        let message = MessageFact {
+            sender: Some(from),
+            ..offer()
+        };
+        assert_eq!(
+            evaluate_message(&other, &message, CUTOFF).unwrap().outcome,
+            RuleOutcome::NoMatch
+        );
+    }
+}
