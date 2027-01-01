@@ -20,6 +20,9 @@ pub use engine::{
     Failure, OwnerAccess, Reservation, RunStart, Status,
 };
 pub use provider::{MailProvider, Metadata, Page, ProviderError};
-pub use report::Report;
+pub use report::{
+    AccountDetailData, PeriodCount, Report, ReportSummary, SenderCount, StepStatus,
+    TOP_SENDERS_LIMIT, cmp_sender_name,
+};
 pub use store::{DatabaseKind, database_kind};
 pub use synthetic::{Fault, SAMPLE_CUTOFF, SyntheticProvider, Trigger};

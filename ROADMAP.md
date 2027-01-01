@@ -26,12 +26,13 @@ Las versiones son objetivos de planificación. No se ha publicado una versión f
 | MH-P19 | [Conexión IMAP de solo lectura](docs/14-imap/README.md) y sus pantallas | Conector y ventana terminados. Probados solo con un servidor simulado. Falta probar con una cuenta real |
 | MH-P20 | [Paquete para Microsoft Store](docs/15-store/README.md) | En preparación. Falta la cuenta de desarrollador y la identidad definitiva |
 | MH-P21 | [Conexión con Outlook de solo lectura](docs/16-outlook/README.md) y sus pantallas | Conector y ventana terminados para cuentas personales. Probados solo con un servidor simulado. Falta [registrar MailHerd en Microsoft](docs/16-outlook/registro.md) y probar con una cuenta real |
+| MH-P22 | [Detalle del inventario](apps/desktop/ui/app.js): remitentes con buscador, meses y todas las cuentas juntas | Terminado y [medido con un buzón grande simulado](docs/05-technology/mediciones.md#inventario-con-un-buzón-grande). Falta verlo con un buzón grande real |
 
 ## Próxima tarea
 
 Enviar el paquete MSIX a Microsoft Store con audiencia privada y registrar MailHerd en Microsoft para poder conectar Outlook. Con esa instalación firmada se probarán los conectores de IMAP y Outlook con cuentas reales.
 
-Queda pendiente probar varias cuentas reales de Gmail a la vez y un buzón grande.
+Queda pendiente probar varias cuentas reales de Gmail a la vez y un buzón grande real.
 
 ## Hitos funcionales tentativos
 

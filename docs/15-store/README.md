@@ -39,7 +39,7 @@ Esta prueba no pasa por la Store ni demuestra que el paquete funcione con Smart 
 
 ### Descripción
 
-> MailHerd te ayuda a entender tus buzones sin salir de tu equipo. Conecta tus cuentas y verás cuántos mensajes tienes, cuántos están sin leer, cuánto ocupan y quién te escribe más.
+> MailHerd te ayuda a entender tus buzones sin salir de tu equipo. Conecta tus cuentas y verás cuántos mensajes tienes, cuántos están sin leer, cuánto ocupan y quién te escribe más, cuenta por cuenta o todas juntas. Busca cualquier remitente y mira cuántos mensajes recibes cada mes.
 >
 > Solo lee. No envía, mueve ni borra correo, y no solicita asuntos, cuerpos ni adjuntos. El inventario se guarda cifrado en tu equipo y no pasa por ningún servidor de MailHerd.
 >

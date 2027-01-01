@@ -2,12 +2,15 @@
 //! confirmation, retry budget, reports. UI-independent; time always passed in.
 
 use crate::provider::{MailProvider, Metadata, ProviderError};
-use crate::report::Report;
+use crate::report::{
+    AccountDetailData, Report, ReportSummary, RunFigures, StepStatus, collapse_unknown,
+};
 use crate::store::{SCHEMA_VERSION, Store};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 /// Injection points for the real process-kill tests (see examples/crash_engine).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -476,6 +479,20 @@ impl Engine {
     /// version and input cursor are all checked in one BEGIN IMMEDIATE
     /// transaction. Repeating the same batch returns the existing receipt.
     pub fn commit_batch(&self, batch: CommitBatch, now: i64) -> Result<CommitOutcome, EngineError> {
+        let (duplicate, report) = self.commit_batch_inner(batch, now, build_report)?;
+        Ok(if duplicate {
+            CommitOutcome::Duplicate { report }
+        } else {
+            CommitOutcome::Committed { report }
+        })
+    }
+
+    fn commit_batch_inner<T>(
+        &self,
+        batch: CommitBatch,
+        now: i64,
+        build: impl FnOnce(&Connection, &str, &RunRow) -> Result<T, EngineError>,
+    ) -> Result<(bool, T), EngineError> {
         let digest = digest_of(&batch);
         // A cycle is recorded and committed before it is reported.
         let outcome = self.write(|tx| {
@@ -498,8 +515,8 @@ impl Engine {
                 if known != digest {
                     return Err(EngineError::Conflict);
                 }
-                let report = build_report(tx, &batch.account, &run)?;
-                return Ok(Some(CommitOutcome::Duplicate { report }));
+                let value = build(tx, &batch.account, &run)?;
+                return Ok(Some((true, value)));
             }
             check_current(&run, &claim, now)?;
             if run.cursor != batch.input_cursor {
@@ -563,8 +580,8 @@ impl Engine {
                 )?;
             }
             let run = latest_run(tx, &batch.account)?.ok_or(EngineError::Stale)?;
-            let report = build_report(tx, &batch.account, &run)?;
-            Ok(Some(CommitOutcome::Committed { report }))
+            let value = build(tx, &batch.account, &run)?;
+            Ok(Some((false, value)))
         })?;
         self.maybe_abort(AbortPoint::AfterCommit);
         outcome.ok_or(EngineError::Cycle)
@@ -635,7 +652,27 @@ impl Engine {
 
     /// Current report of one account. Denied generically for unknown accounts.
     pub fn report(&self, _owner: &OwnerAccess, account: &str) -> Result<Report, EngineError> {
-        self.read(|tx| current_report(tx, account))
+        let (_, Some((run, figures))) =
+            self.load_figures(account, false, |_, current, _| current)?
+        else {
+            return Ok(Report::empty(account));
+        };
+        Ok(report_from_figures(account, &run, &figures))
+    }
+
+    /// Light summary of the current run for the overview. May reuse cached
+    /// figures slightly behind when the run is `running` (D3).
+    pub fn report_summary(
+        &self,
+        _owner: &OwnerAccess,
+        account: &str,
+    ) -> Result<ReportSummary, EngineError> {
+        let (_, Some((run, figures))) =
+            self.load_figures(account, true, |_, current, _| current)?
+        else {
+            return Ok(ReportSummary::empty(account));
+        };
+        Ok(summary_from_figures(account, &run, &figures))
     }
 
     /// Report of the last published revision, if any. Stays readable during
@@ -645,20 +682,122 @@ impl Engine {
         _owner: &OwnerAccess,
         account: &str,
     ) -> Result<Option<Report>, EngineError> {
-        self.read(|tx| {
-            load_account(tx, account)?;
-            let run = tx
-                .query_row(
-                    &format!(
-                        "SELECT {RUN_COLUMNS} FROM runs
-                         WHERE run_id = (SELECT run_id FROM published WHERE account = ?1)"
-                    ),
-                    [account],
-                    run_row,
-                )
-                .optional()?;
-            run.map(|run| build_report(tx, account, &run)).transpose()
+        Ok(self
+            .load_figures(account, false, |_, _, published| published)?
+            .1
+            .map(|(run, figures)| report_from_figures(account, &run, &figures)))
+    }
+
+    /// Light summary of the last published revision, if any. Always exact.
+    pub fn published_summary(
+        &self,
+        _owner: &OwnerAccess,
+        account: &str,
+    ) -> Result<Option<ReportSummary>, EngineError> {
+        Ok(self
+            .load_figures(account, false, |_, _, published| published)?
+            .1
+            .map(|(run, figures)| summary_from_figures(account, &run, &figures)))
+    }
+
+    /// Full figures for one account using the same report choice as the card:
+    /// published when not connected and available, otherwise current. Exact.
+    pub fn account_detail(
+        &self,
+        _owner: &OwnerAccess,
+        account: &str,
+    ) -> Result<AccountDetailData, EngineError> {
+        let mut from_published = false;
+        let (info, chosen) = self.load_figures(account, false, |info, current, published| {
+            from_published = info.state != "connected" && published.is_some();
+            if from_published { published } else { current }
+        })?;
+        let Some((run, figures)) = chosen else {
+            return Ok(AccountDetailData {
+                account: info,
+                from_published: false,
+                status: "pending".to_string(),
+                complete: false,
+                cutoff: 0,
+                processed: 0,
+                excluded_after_cutoff: 0,
+                threads: 0,
+                unread: 0,
+                read: 0,
+                unknown_read: 0,
+                estimated_bytes: 0,
+                known: 0,
+                missing: 0,
+                retry_at: None,
+                cause: None,
+                senders: BTreeMap::new(),
+                periods: BTreeMap::new(),
+            });
+        };
+        Ok(AccountDetailData {
+            account: info,
+            from_published,
+            status: run_status(&run.state).to_string(),
+            complete: run.state == "complete",
+            cutoff: run.cutoff,
+            processed: figures.processed,
+            excluded_after_cutoff: figures.excluded_after_cutoff,
+            threads: figures.threads,
+            unread: figures.unread,
+            read: figures.read,
+            unknown_read: figures.unknown_read,
+            estimated_bytes: figures.estimated_bytes,
+            known: figures.known,
+            missing: figures.missing,
+            retry_at: run.retry_at,
+            cause: run.cause,
+            senders: figures.senders.clone(),
+            periods: figures.periods.clone(),
         })
+    }
+
+    /// Chooses one run of the account and gets its figures, cached or computed.
+    /// Everything comes from one snapshot, so the account, the run and the
+    /// figures always agree. The cache lock is never held while running SQL.
+    fn load_figures(
+        &self,
+        account: &str,
+        reuse_while_running: bool,
+        choose: impl FnOnce(&AccountInfo, Option<RunRow>, Option<RunRow>) -> Option<RunRow>,
+    ) -> Result<(AccountInfo, Option<RunWithFigures>), EngineError> {
+        let cache = self.store.cache();
+        // Taken before the snapshot: a later deletion or rebuild rejects it.
+        let epoch = cache.epoch();
+        let (info, chosen, computed) = self.read(|tx| {
+            let info = load_account(tx, account)?;
+            let current = latest_run(tx, account)?;
+            let published = published_run(tx, account)?;
+            let keep: Vec<String> = [&current, &published]
+                .into_iter()
+                .flatten()
+                .map(|run| run.run_id.clone())
+                .collect();
+            let Some(run) = choose(&info, current, published) else {
+                return Ok((info, None, None));
+            };
+            let reuse = reuse_while_running && run.state == "running";
+            if let Some(figures) = cache.get(&run.run_id, run.version, reuse) {
+                return Ok((info, Some((run, figures)), None));
+            }
+            let figures = Arc::new(compute_figures(tx, &run.run_id)?);
+            Ok((info, Some((run, figures)), Some(keep)))
+        })?;
+        if let (Some((run, figures)), Some(keep)) = (&chosen, computed) {
+            cache.insert(
+                epoch,
+                account,
+                &run.run_id,
+                run.version,
+                figures.clone(),
+                &keep,
+            );
+        }
+        Ok((info, chosen))
     }
 
     pub fn status(
@@ -692,6 +831,9 @@ impl Engine {
             tx.execute("DELETE FROM accounts WHERE id = ?1", [account])?;
             Ok(())
         })?;
+        // Invalidate after commit so concurrent readers computing before the
+        // delete cannot store stale figures afterwards (D7).
+        self.store.cache().invalidate_account(account);
         // Best effort: also drop the deleted pages from the write-ahead log. With
         // a concurrent reader they stay there until SQLite reuses or closes it.
         let _ = self
@@ -709,11 +851,48 @@ impl Engine {
         &self,
         account: &str,
         provider: &mut dyn MailProvider,
-        mut clock: F,
+        clock: F,
     ) -> Result<Report, EngineError> {
+        self.step_inner(
+            account,
+            provider,
+            clock,
+            |engine, account| engine.report(&engine.owner_access(), account),
+            build_report,
+            current_report,
+        )
+    }
+
+    /// Same work cycle as `step_with_clock`, returning only the light status
+    /// without scanning `messages` or `excluded` after every page (D4).
+    pub fn step_status_with_clock<F: FnMut() -> i64>(
+        &self,
+        account: &str,
+        provider: &mut dyn MailProvider,
+        clock: F,
+    ) -> Result<StepStatus, EngineError> {
+        self.step_inner(
+            account,
+            provider,
+            clock,
+            |engine, account| engine.read(|tx| current_step_status(tx, account)),
+            |_, _, run| Ok(step_status_from_run(run)),
+            current_step_status,
+        )
+    }
+
+    fn step_inner<T>(
+        &self,
+        account: &str,
+        provider: &mut dyn MailProvider,
+        mut clock: impl FnMut() -> i64,
+        fallback: impl Fn(&Engine, &str) -> Result<T, EngineError>,
+        build_run: impl FnOnce(&Connection, &str, &RunRow) -> Result<T, EngineError>,
+        build_current: impl FnOnce(&Connection, &str) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
         let now = clock();
         let Some(work) = self.reserve(account, now)? else {
-            return self.report(&self.owner_access(), account);
+            return fallback(self, account);
         };
         let failure = |error| Failure {
             account: work.account.clone(),
@@ -727,11 +906,12 @@ impl Engine {
         let after = clock();
         // The reads may outlast the reservation. The page is then dropped, but
         // the stall counts as a failure while nobody else has taken the work.
-        let record = |error, cause| self.fail(&failure(error), cause, now, after);
+        let record =
+            |error, cause, build| self.fail_inner(&failure(error), cause, now, after, build);
         let result = match fetched {
             Err(error) => {
                 let cause = cause_code(&error);
-                record(error, cause)
+                record(error, cause, build_current)
             }
             Ok((messages, next_cursor)) => {
                 let batch = CommitBatch {
@@ -744,19 +924,21 @@ impl Engine {
                     next_cursor,
                     messages,
                 };
-                match self.commit_batch(batch, after) {
-                    Ok(
-                        CommitOutcome::Committed { report } | CommitOutcome::Duplicate { report },
-                    ) => Ok(report),
-                    Err(EngineError::Storage(_)) => record(ProviderError::Interrupted, "storage"),
-                    Err(EngineError::Stale) => record(ProviderError::Interrupted, "interrupted"),
+                match self.commit_batch_inner(batch, after, build_run) {
+                    Ok((_, value)) => Ok(value),
+                    Err(EngineError::Storage(_)) => {
+                        record(ProviderError::Interrupted, "storage", build_current)
+                    }
+                    Err(EngineError::Stale) => {
+                        record(ProviderError::Interrupted, "interrupted", build_current)
+                    }
                     Err(error) => Err(error),
                 }
             }
         };
         match result {
             // Access or ownership changed while reading: the response is dropped.
-            Err(EngineError::Stale) => self.report(&self.owner_access(), account),
+            Err(EngineError::Stale) => fallback(self, account),
             other => other,
         }
     }
@@ -814,7 +996,18 @@ impl Engine {
         held_at: i64,
         now: i64,
     ) -> Result<Report, EngineError> {
-        self.write(|tx| {
+        self.fail_inner(failure, cause, held_at, now, current_report)
+    }
+
+    fn fail_inner<T>(
+        &self,
+        failure: &Failure,
+        cause: &str,
+        held_at: i64,
+        now: i64,
+        build: impl FnOnce(&Connection, &str) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        let value = self.write(|tx| {
             let claim = Claim {
                 account: &failure.account,
                 run_id: &failure.run_id,
@@ -827,13 +1020,13 @@ impl Engine {
             if cause == "revoked" {
                 stop_run(tx, &run.run_id, "paused", cause, None)?;
                 set_access(tx, &failure.account, "reauthorize")?;
-                return current_report(tx, &failure.account);
+                return build(tx, &failure.account);
             }
             if cause == "api-disabled" {
                 // The consent is still valid: stop without counting a retry or
                 // forcing re-authorisation; enabling the API and resuming works.
                 stop_run(tx, &run.run_id, "paused", cause, None)?;
-                return current_report(tx, &failure.account);
+                return build(tx, &failure.account);
             }
             if cause == "cursor-expired" {
                 // Rebuild from the start. Retries and high-water mark are kept.
@@ -877,8 +1070,13 @@ impl Engine {
                     Some(now.saturating_add(wait)),
                 )?;
             }
-            current_report(tx, &failure.account)
-        })
+            build(tx, &failure.account)
+        })?;
+        if cause == "cursor-expired" {
+            // The rows are gone: their figures are not "slightly behind" (D3).
+            self.store.cache().invalidate_account(&failure.account);
+        }
+        Ok(value)
     }
 
     /// Test support hook used by the crash helper.
@@ -928,6 +1126,8 @@ fn fetch(
 
 const RUN_COLUMNS: &str = "run_id, generation, state, cursor, version, reservation, \
     reservation_expires_at, reservation_seq, retries, retry_at, cause, high_water, cutoff";
+
+type RunWithFigures = (RunRow, Arc<RunFigures>);
 
 fn run_row(r: &Row<'_>) -> rusqlite::Result<RunRow> {
     Ok(RunRow {
@@ -1131,54 +1331,138 @@ fn current_report(conn: &Connection, account: &str) -> Result<Report, EngineErro
     }
 }
 
-/// Builds the report of one run from confirmed rows (S7 aggregation).
-fn build_report(conn: &Connection, account: &str, run: &RunRow) -> Result<Report, EngineError> {
-    let mut report = Report::empty(account);
-    report.cutoff = run.cutoff;
-    report.status = if run.state == "running" {
-        "partial"
-    } else {
-        &run.state
+fn current_step_status(conn: &Connection, account: &str) -> Result<StepStatus, EngineError> {
+    load_account(conn, account)?;
+    Ok(match latest_run(conn, account)? {
+        Some(run) => step_status_from_run(&run),
+        None => StepStatus {
+            status: "pending".to_string(),
+            retry_at: None,
+            cause: None,
+        },
+    })
+}
+
+fn step_status_from_run(run: &RunRow) -> StepStatus {
+    StepStatus {
+        status: run_status(&run.state).to_string(),
+        retry_at: run.retry_at,
+        cause: run.cause.clone(),
     }
-    .to_string();
-    report.complete = run.state == "complete";
-    report.excluded_after_cutoff = excluded_count(conn, &run.run_id)?;
-    report.retry_at = run.retry_at;
-    report.cause = run.cause.clone();
+}
+
+fn run_status(state: &str) -> &str {
+    if state == "running" { "partial" } else { state }
+}
+
+fn published_run(conn: &Connection, account: &str) -> rusqlite::Result<Option<RunRow>> {
     conn.query_row(
+        &format!(
+            "SELECT {RUN_COLUMNS} FROM runs
+             WHERE run_id = (SELECT run_id FROM published WHERE account = ?1)"
+        ),
+        [account],
+        run_row,
+    )
+    .optional()
+}
+
+fn compute_figures(conn: &Connection, run_id: &str) -> Result<RunFigures, EngineError> {
+    let excluded_after_cutoff = excluded_count(conn, run_id)?;
+    let (processed, threads, unread, read, unknown_read, estimated_bytes, known) = conn.query_row(
         "SELECT COUNT(*), COUNT(DISTINCT thread), COUNT(*) FILTER (WHERE unread = 1),
          COUNT(*) FILTER (WHERE unread = 0), COUNT(*) FILTER (WHERE unread IS NULL),
          COALESCE(SUM(estimated_bytes), 0), COUNT(estimated_bytes)
          FROM messages WHERE run_id = ?1",
-        [&run.run_id],
+        [run_id],
         |r| {
             let n = |i| r.get::<_, i64>(i).map(|v| v as u64);
-            report.processed = n(0)?;
-            report.threads = n(1)?;
-            report.unread = n(2)?;
-            report.read = n(3)?;
-            report.unknown_read = n(4)?;
-            report.estimated_bytes = n(5)?;
-            report.known = n(6)?;
-            Ok(())
+            Ok((n(0)?, n(1)?, n(2)?, n(3)?, n(4)?, n(5)?, n(6)?))
         },
     )?;
-    report.missing = report.processed - report.known;
-    report.senders = group(
+    // Keep SQL NULL distinct from a literal "unknown" sender or period string.
+    let senders = group_opt(
         conn,
-        "SELECT COALESCE(sender, 'unknown'), COUNT(*) FROM messages WHERE run_id = ?1 GROUP BY 1",
-        &run.run_id,
+        "SELECT sender, COUNT(*) FROM messages WHERE run_id = ?1 GROUP BY 1",
+        run_id,
     )?;
-    report.periods = group(
+    let periods = group_opt(
         conn,
-        "SELECT COALESCE(strftime('%Y-%m', received / 1000, 'unixepoch'), 'unknown'), COUNT(*)
+        "SELECT strftime('%Y-%m', received / 1000, 'unixepoch'), COUNT(*)
          FROM messages WHERE run_id = ?1 GROUP BY 1",
-        &run.run_id,
+        run_id,
     )?;
-    Ok(report)
+    let top_senders = RunFigures::compute_top_senders(&senders);
+    Ok(RunFigures {
+        processed,
+        excluded_after_cutoff,
+        threads,
+        unread,
+        read,
+        unknown_read,
+        senders,
+        periods,
+        top_senders,
+        estimated_bytes,
+        known,
+        missing: processed - known,
+    })
 }
 
-fn group(conn: &Connection, sql: &str, run_id: &str) -> rusqlite::Result<BTreeMap<String, u64>> {
+fn report_from_figures(account: &str, run: &RunRow, figures: &RunFigures) -> Report {
+    Report {
+        account: account.to_string(),
+        cutoff: run.cutoff,
+        status: run_status(&run.state).to_string(),
+        complete: run.state == "complete",
+        processed: figures.processed,
+        excluded_after_cutoff: figures.excluded_after_cutoff,
+        threads: figures.threads,
+        unread: figures.unread,
+        read: figures.read,
+        unknown_read: figures.unknown_read,
+        senders: collapse_unknown(&figures.senders),
+        periods: collapse_unknown(&figures.periods),
+        estimated_bytes: figures.estimated_bytes,
+        known: figures.known,
+        missing: figures.missing,
+        retry_at: run.retry_at,
+        cause: run.cause.clone(),
+    }
+}
+
+fn summary_from_figures(account: &str, run: &RunRow, figures: &RunFigures) -> ReportSummary {
+    ReportSummary {
+        account: account.to_string(),
+        cutoff: run.cutoff,
+        status: run_status(&run.state).to_string(),
+        complete: run.state == "complete",
+        processed: figures.processed,
+        excluded_after_cutoff: figures.excluded_after_cutoff,
+        threads: figures.threads,
+        unread: figures.unread,
+        read: figures.read,
+        unknown_read: figures.unknown_read,
+        top_senders: figures.top_senders.clone(),
+        estimated_bytes: figures.estimated_bytes,
+        known: figures.known,
+        missing: figures.missing,
+        retry_at: run.retry_at,
+        cause: run.cause.clone(),
+    }
+}
+
+/// Builds the report of one run from confirmed rows (S7 aggregation).
+fn build_report(conn: &Connection, account: &str, run: &RunRow) -> Result<Report, EngineError> {
+    let figures = compute_figures(conn, &run.run_id)?;
+    Ok(report_from_figures(account, run, &figures))
+}
+
+fn group_opt(
+    conn: &Connection,
+    sql: &str,
+    run_id: &str,
+) -> rusqlite::Result<BTreeMap<Option<String>, u64>> {
     conn.prepare(sql)?
         .query_map([run_id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?
         .collect()
@@ -1192,5 +1476,28 @@ fn cause_code(error: &ProviderError) -> &'static str {
         ProviderError::Interrupted => "interrupted",
         ProviderError::Malformed | ProviderError::NotFound => "malformed",
         ProviderError::ApiDisabled => "api-disabled",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleting_an_account_empties_the_cache_of_every_handle() {
+        let dir = std::env::temp_dir().join(format!("mailherd-cache-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("temporary directory");
+        {
+            let engine = Engine::open(dir.join("db.sqlite")).expect("open");
+            let other = engine.handle().expect("handle");
+            engine
+                .ensure_started("A", "A", "synthetic", "r", 0)
+                .expect("start");
+            engine.report(&engine.owner_access(), "A").expect("report");
+            assert!(other.store.cache().get("run-1", 0, false).is_some());
+            other.delete_account_data("A").expect("delete");
+            assert!(engine.store.cache().get("run-1", 0, false).is_none());
+        }
+        std::fs::remove_dir_all(&dir).expect("clean up");
     }
 }

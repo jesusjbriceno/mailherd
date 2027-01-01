@@ -186,12 +186,13 @@ function size(bytes) {
   while (value >= 1024 && units.length > 1) { value /= 1024; units.shift() }
   return value.toLocaleString('es-ES', { maximumFractionDigits: 1 }) + ' ' + units[0]
 }
+/** A run stopped by a disconnection has nothing new to say. The detail chooses the same. */
+const reportShown = ({ account, report, published }) => account.state !== 'connected' && published ? published : report
 function card(item) {
   const { account, report, published } = item
   const [label, tone] = account.state === 'connected' ? statuses[report.status]
     : account.state === 'disconnected' ? ['Desconectada', ''] : ['Falta conectar', 'bad']
-  // A run stopped by a disconnection has nothing new to say.
-  const shownReport = account.state !== 'connected' && published ? published : report
+  const shownReport = reportShown(item)
   const figures = [['Mensajes', shownReport.processed], ...(isImap(account) ? [] : [['Hilos', shownReport.threads]]), ['Sin leer', shownReport.unread],
     ['Leídos', shownReport.read],
     // Outlook does not state it with the read permission MailHerd asks for.
@@ -203,13 +204,13 @@ function card(item) {
     shownReport.excludedAfterCutoff && number(shownReport.excludedAfterCutoff) + ' posteriores a la fecha de corte, sin incluir.',
     !report.complete && published && shownReport !== published && 'Sigue disponible el último inventario completo, con ' + number(published.processed) + ' mensajes.'
   ].filter(Boolean)
-  const senders = Object.entries(shownReport.senders).sort((a, b) => b[1] - a[1]).slice(0, 5)
+  const senders = shownReport.topSenders ?? []
   return '<section class="card pad" aria-label="' + esc(account.displayName) + '"><div class="between"><h2>' + esc(account.displayName) +
     '</h2><span class="tag ' + tone + '">' + label + '</span></div>' +
     (['pending', 'partial'].includes(report.status) && active(report) ? '<progress aria-label="Inventario en curso"></progress>' : '') +
     '<dl class="figures">' + figures.map(([k, v]) => '<div><dt>' + k + '</dt><dd>' + (typeof v === 'number' ? number(v) : v) + '</dd></div>').join('') + '</dl>' +
-    (senders.length ? '<ul class="senders">' + senders.map(([s, n]) => '<li><span>' + esc(s === 'unknown' ? 'Remitente desconocido' : s) + '</span><b>' + number(n) + '</b></li>').join('') + '</ul>' : '') +
-    notes.map(n => '<p>' + n + '</p>').join('') + '<div class="row">' + actions(item) + '</div></section>'
+    (senders.length ? '<ul class="senders">' + senders.map(({ sender, count }) => '<li><span>' + esc(sender ?? 'Remitente desconocido') + '</span><b>' + number(count) + '</b></li>').join('') + '</ul>' : '') +
+    notes.map(n => '<p>' + n + '</p>').join('') + '<div class="row">' + (shownReport.processed ? button('Ver detalle', 'show_detail', account.id) : '') + actions(item) + '</div></section>'
 }
 const connecting = provider => '<section class="card pad connect"><h2>Termina en el navegador</h2>' +
   '<p>Entra con la cuenta que quieres conectar y acepta el permiso. MailHerd volverá a mostrarse al terminar. Tienes cinco minutos.</p>' +
@@ -232,7 +233,7 @@ const welcome = () => '<section class="start"><img src="brand/argos.svg" alt="">
 function page({ items, authorizing, authorizingProvider }) {
   const panel = authorizing ? (['gmail', 'outlook'].includes(authorizingProvider) ? connecting(authorizingProvider) : '') : guideOpen ? guide : ''
   if (!items.length) return panel || welcome()
-  const total = items.reduce((n, i) => n + i.report.processed, 0)
+  const total = items.reduce((n, i) => n + reportShown(i).processed, 0)
   const gmail = items.filter(i => i.account.provider === 'gmail').length
   const imap = items.filter(i => i.account.provider === 'imap').length
   const outlook = items.filter(i => i.account.provider === 'outlook').length
@@ -245,6 +246,7 @@ function page({ items, authorizing, authorizingProvider }) {
   const names = parts.length > 1 ? parts.slice(0, -1).join(', ') + ' y ' + parts.at(-1) : parts[0] || ''
   return '<div class="title"><h1>Inventario</h1><p>Cuentas: ' + names + ' · ' + number(total) +
     ' mensajes · Solo lectura. Al cerrar la ventana, MailHerd sigue en la bandeja del sistema.</p><div class="row">' +
+    (items.length > 1 && total ? button('Ver todas juntas', 'show_detail') : '') +
     (panel ? '' : addButtons()) +
     (samples ? button('Quitar cuentas de ejemplo', 'remove_samples') : '') + '</div></div>' + panel +
     '<div class="grid">' + items.map(card).join('') + '</div>'
@@ -284,6 +286,7 @@ async function refresh() {
     const data = await invoke('overview')
     overviewItems = data.items
     outlookAvailable = data.outlookAvailable
+    followDetail()
     const html = page(data)
     if (html === shown) return
     // Keep keyboard focus on the same control when the page is redrawn.
@@ -416,9 +419,144 @@ imapForm.addEventListener('submit', async event => {
   }
 })
 
+const detail = document.querySelector('#detail')
+const detailTitle = document.querySelector('#detail-title')
+const detailState = document.querySelector('#detail-state')
+const detailSearch = document.querySelector('#detail-search')
+const detailCount = document.querySelector('#detail-count')
+const detailSenders = document.querySelector('#detail-senders')
+const detailMonths = document.querySelector('#detail-months')
+/** Open view: { account, attempt, loading, drawn }. No account means all of them. */
+let detailView = null
+let searchTimer
+
+const plural = (n, one, many) => number(n) + ' ' + (n === 1 ? one : many)
+const day = ms => new Date(ms).toLocaleDateString('es-ES', { dateStyle: 'long', timeZone: 'UTC' })
+const monthName = period => new Date(period + '-01T00:00:00Z').toLocaleDateString('es-ES', { month: 'long', timeZone: 'UTC' })
+/** Redraws only what changed, to keep the selection and the scroll. */
+const drawn = new WeakMap()
+function put(element, html) {
+  if (drawn.get(element) === html) return false
+  drawn.set(element, html)
+  element.innerHTML = html
+  return true
+}
+/** What the overview says about the accounts in view: a change asks for the detail again. */
+const detailKey = ({ account }) => JSON.stringify(overviewItems.filter(i => !account || i.account.id === account)
+  .map(i => { const r = reportShown(i); return [i.account.id, i.account.state, r.status, r.processed, r.cutoff] }))
+
+function accountNote(entry) {
+  if (entry.fromPublished) return 'Último inventario completo'
+  if (entry.complete) return 'Completo'
+  return entry.cutoff ? 'Sin completar' : 'Sin inventario'
+}
+function detailSummary(data) {
+  const total = '<p>' + plural(data.processed, 'mensaje', 'mensajes') + ' de ' + plural(data.distinctSenders, 'remitente conocido', 'remitentes conocidos')
+  if (!data.combined) {
+    const [entry] = data.accounts
+    return total + (entry.cutoff ? ', hasta el ' + day(entry.cutoff) : '') + '.</p>' +
+      (entry.fromPublished ? '<p>La cuenta no está conectada. Son los datos de su último inventario completo.</p>'
+        : entry.complete ? '' : '<p>El inventario no está completo. Faltan mensajes por contar.</p>')
+  }
+  const partial = data.accounts.filter(a => !a.complete).length
+  return total + '. Es la suma de ' + plural(data.accounts.length, 'cuenta', 'cuentas') + ': un mensaje que esté en dos cuentas cuenta dos veces.</p>' +
+    (partial ? '<p>' + (partial === 1 ? 'Una cuenta no tiene' : number(partial) + ' cuentas no tienen') + ' el inventario completo. Faltan mensajes por contar.</p>' : '') +
+    '<ul id="detail-accounts" class="senders">' + data.accounts.map(a => '<li><span>' + esc(a.account.displayName) + '<br><small>' + accountNote(a) +
+      (a.cutoff ? ' · hasta el ' + day(a.cutoff) : '') + '</small></span><b>' + number(a.processed) + '</b></li>').join('') + '</ul>'
+}
+function detailCountText(data, query) {
+  const known = data.senders.filter(s => s.sender !== null)
+  const matches = query ? data.matchedSenders : data.distinctSenders
+  const unknown = !query && data.unknownSenders ? ' Además, ' + plural(data.unknownSenders, 'mensaje', 'mensajes') + ' sin remitente conocido.' : ''
+  if (!matches) return (query ? 'Ningún remitente coincide con la búsqueda.' : 'No hay remitentes conocidos.') + unknown
+  const found = query ? plural(matches, 'remitente coincide', 'remitentes coinciden') : plural(matches, 'remitente', 'remitentes')
+  return found + (known.length < matches ? '. Se muestran los ' + number(known.length) + ' con más mensajes; busca para encontrar el resto.' : '.') + unknown
+}
+function monthList(periods) {
+  const years = new Map()
+  const most = Math.max(...periods.map(p => p.period === null ? 0 : p.count))
+  for (const { period, count } of periods.filter(p => p.period !== null).reverse()) {
+    const year = period.slice(0, period.lastIndexOf('-'))
+    const entry = years.get(year) ?? { total: 0, rows: '' }
+    entry.total += count
+    entry.rows += '<li><span>' + esc(monthName(period)) + '</span><div class="meter" aria-hidden="true"><div data-share="' + count / most + '"></div></div><b>' + number(count) + '</b></li>'
+    years.set(year, entry)
+  }
+  const unknown = periods.find(p => p.period === null)
+  return [...years].map(([year, { total, rows }]) => '<details data-year="' + esc(year) + '"><summary><span>' + esc(year) + '</span><b>' + number(total) + '</b></summary><ul class="months">' + rows + '</ul></details>').join('') +
+    (unknown ? '<p>' + plural(unknown.count, 'mensaje', 'mensajes') + ' con fecha desconocida.</p>' : '')
+}
+function drawDetail(view, data, query) {
+  put(detailState, detailSummary(data))
+  put(detailCount, detailCountText(data, query))
+  put(detailSenders, data.senders.filter(s => s.sender !== null)
+    .map(({ sender, count }) => '<li><span>' + esc(sender) + '</span><b>' + number(count) + '</b></li>').join(''))
+  const open = [...detailMonths.querySelectorAll('[open]')].map(d => d.dataset.year)
+  const focused = document.activeElement?.closest?.('#detail-months details')?.dataset.year
+  if (put(detailMonths, monthList(data.periods))) {
+    const years = [...detailMonths.querySelectorAll('details')]
+    for (const [index, year] of years.entries()) {
+      year.open = view.drawn ? open.includes(year.dataset.year) : index === 0
+      if (year.dataset.year === focused) year.firstElementChild.focus()
+    }
+    // The content policy refuses style attributes, not styles set from here.
+    for (const bar of detailMonths.querySelectorAll('[data-share]')) bar.style.width = Math.max(bar.dataset.share * 100, 1) + '%'
+  }
+  view.drawn = true
+}
+async function loadDetail() {
+  const view = detailView
+  const attempt = ++view.attempt
+  const query = detailSearch.value.trim()
+  view.key = detailKey(view)
+  view.loading = true
+  try {
+    const data = await invoke('detail', { account: view.account, query })
+    if (view === detailView && attempt === view.attempt) drawDetail(view, data, query)
+  } catch (error) {
+    if (view !== detailView || attempt !== view.attempt) return
+    closeDetail()
+    // The detail never needs a connection: it is denied when the account is gone.
+    fail(String(error) === 'denied' ? 'unknown-account' : error)
+  } finally { if (attempt === view.attempt) view.loading = false }
+}
+function followDetail() {
+  if (detailView && !detailView.loading && detailView.key !== detailKey(detailView)) loadDetail()
+}
+function openDetail(account) {
+  clearTimeout(searchTimer)
+  detailView = { account: account ?? null, attempt: 0, loading: false, drawn: false }
+  detailSearch.value = ''
+  for (const element of [detailState, detailSenders, detailMonths]) put(element, '')
+  put(detailCount, 'Calculando…')
+  detailTitle.textContent = account ? overviewItems.find(i => i.account.id === account)?.account.displayName ?? '' : 'Todas tus cuentas'
+  content.hidden = true
+  detail.hidden = false
+  scrollTo(0, 0)
+  detailTitle.focus()
+  return loadDetail()
+}
+function closeDetail() {
+  const { account } = detailView ?? {}
+  clearTimeout(searchTimer)
+  detailView = null
+  detail.hidden = true
+  content.hidden = false
+  const opener = [...content.querySelectorAll('[data-command=show_detail]')].find(b => (b.dataset.account ?? null) === account)
+  opener?.focus()
+}
+detailSearch.addEventListener('input', () => {
+  clearTimeout(searchTimer)
+  // An answer still on its way belongs to the previous text.
+  if (detailView) detailView.attempt++
+  searchTimer = setTimeout(() => { if (detailView) loadDetail() }, 200)
+})
+
 const connectProvider = command => ({ add_gmail: 'gmail', add_outlook: 'outlook' })[command]
 async function run(command, account, target) {
   if (command === 'show_guide' || command === 'hide_guide') { guideOpen = command === 'show_guide'; return }
+  if (command === 'show_detail') { await openDetail(account); return }
+  if (command === 'close_detail') { closeDetail(); return }
   if (command === 'show_imap') { openImap(); return }
   if (command === 'reconnect_imap') { openImap(account); return }
   const provider = connectProvider(command) ?? (account ? accountProvider(account) : '')

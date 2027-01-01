@@ -3,6 +3,7 @@
 //! schemas. One OS file lock per database for the owning process lifetime.
 
 use crate::engine::{AbortPoint, EngineError};
+use crate::report::RunFigures;
 use rusqlite::Connection;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
@@ -95,11 +96,107 @@ struct LockSlot {
 
 static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<LockSlot>>>> = OnceLock::new();
 
+struct CachedRun {
+    account: String,
+    version: u64,
+    figures: Arc<RunFigures>,
+}
+
+struct ReportCacheInner {
+    /// Incremented when rows are deleted, so a concurrent reader that computed
+    /// figures before the deletion cannot re-insert them afterwards.
+    epoch: u64,
+    entries: HashMap<String, CachedRun>,
+}
+
+/// Process-local figure cache shared by every handle of the same database.
+/// Never held while running SQL or waiting on the connection mutex.
+pub(crate) struct ReportCache {
+    inner: Mutex<ReportCacheInner>,
+}
+
+impl ReportCache {
+    fn new() -> Self {
+        ReportCache {
+            inner: Mutex::new(ReportCacheInner {
+                epoch: 0,
+                entries: HashMap::new(),
+            }),
+        }
+    }
+
+    pub(crate) fn epoch(&self) -> u64 {
+        self.inner.lock().expect("report cache poisoned").epoch
+    }
+
+    pub(crate) fn get(
+        &self,
+        run_id: &str,
+        run_version: u64,
+        reuse_slightly_behind: bool,
+    ) -> Option<Arc<RunFigures>> {
+        let guard = self.inner.lock().expect("report cache poisoned");
+        let entry = guard.entries.get(run_id)?;
+        if entry.version > run_version {
+            return None;
+        }
+        let age = run_version - entry.version;
+        let max_age = if reuse_slightly_behind {
+            entry.figures.processed / 5_000
+        } else {
+            0
+        };
+        if age <= max_age {
+            Some(Arc::clone(&entry.figures))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn insert(
+        &self,
+        read_epoch: u64,
+        account: &str,
+        run_id: &str,
+        version: u64,
+        figures: Arc<RunFigures>,
+        keep_run_ids: &[String],
+    ) {
+        let mut guard = self.inner.lock().expect("report cache poisoned");
+        if guard.epoch != read_epoch {
+            return;
+        }
+        // Keep only entries belonging to live current/published runs of this account.
+        guard
+            .entries
+            .retain(|id, entry| entry.account != account || keep_run_ids.contains(id));
+        match guard.entries.get(run_id) {
+            Some(existing) if existing.version > version => return,
+            _ => {}
+        }
+        guard.entries.insert(
+            run_id.to_string(),
+            CachedRun {
+                account: account.to_string(),
+                version,
+                figures,
+            },
+        );
+    }
+
+    pub(crate) fn invalidate_account(&self, account: &str) {
+        let mut guard = self.inner.lock().expect("report cache poisoned");
+        guard.epoch = guard.epoch.wrapping_add(1);
+        guard.entries.retain(|_, entry| entry.account != account);
+    }
+}
+
 pub(crate) struct StoreInner {
     pub conn: Mutex<Connection>,
     #[allow(dead_code)]
     path: PathBuf,
     lock: Arc<LockSlot>,
+    pub cache: Arc<ReportCache>,
     pub abort_point: std::sync::atomic::AtomicU8,
     key: Option<Zeroizing<[u8; 32]>>,
 }
@@ -434,6 +531,7 @@ impl Store {
             conn: Mutex::new(conn),
             path: path.to_path_buf(),
             lock,
+            cache: Arc::new(ReportCache::new()),
             abort_point: std::sync::atomic::AtomicU8::new(0),
             key: None,
         })))
@@ -455,6 +553,7 @@ impl Store {
             conn: Mutex::new(conn),
             path: path.to_path_buf(),
             lock,
+            cache: Arc::new(ReportCache::new()),
             abort_point: std::sync::atomic::AtomicU8::new(0),
             key: Some(Zeroizing::new(*key)),
         })))
@@ -470,9 +569,14 @@ impl Store {
             conn: Mutex::new(conn),
             path: self.0.path.clone(),
             lock: Arc::clone(&self.0.lock),
+            cache: Arc::clone(&self.0.cache),
             abort_point: std::sync::atomic::AtomicU8::new(0),
             key: key.map(|key| Zeroizing::new(*key)),
         })))
+    }
+
+    pub(crate) fn cache(&self) -> &ReportCache {
+        &self.0.cache
     }
 
     pub(crate) fn conn(&self) -> MutexGuard<'_, Connection> {
@@ -531,6 +635,49 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn figures(processed: u64) -> Arc<RunFigures> {
+        Arc::new(RunFigures {
+            processed,
+            excluded_after_cutoff: 0,
+            threads: 0,
+            unread: 0,
+            read: 0,
+            unknown_read: 0,
+            senders: Default::default(),
+            periods: Default::default(),
+            top_senders: Vec::new(),
+            estimated_bytes: 0,
+            known: 0,
+            missing: processed,
+        })
+    }
+
+    #[test]
+    fn a_deletion_drops_figures_and_refuses_those_computed_before_it() {
+        let cache = ReportCache::new();
+        let held = |run: &str| cache.get(run, 1, false).is_some();
+        let keep = |run: &str| vec![run.to_string()];
+        let before = cache.epoch();
+        cache.insert(before, "A", "run-1", 1, figures(1), &keep("run-1"));
+        cache.insert(before, "B", "run-2", 1, figures(1), &keep("run-2"));
+        assert!(held("run-1") && held("run-2"));
+
+        cache.invalidate_account("A");
+        assert!(!held("run-1") && held("run-2"));
+        cache.insert(before, "A", "run-1", 1, figures(1), &keep("run-1"));
+        assert!(!held("run-1"), "a reader slower than the deletion");
+    }
+
+    #[test]
+    fn figures_of_superseded_runs_are_not_kept() {
+        let cache = ReportCache::new();
+        let keep = |run: &str| vec![run.to_string()];
+        cache.insert(0, "A", "run-1", 1, figures(1), &keep("run-1"));
+        cache.insert(0, "A", "run-2", 1, figures(1), &keep("run-2"));
+        assert!(cache.get("run-1", 1, false).is_none());
+        assert!(cache.get("run-2", 1, false).is_some());
     }
 
     #[test]

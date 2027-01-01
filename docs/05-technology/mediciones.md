@@ -40,3 +40,23 @@ El proceso escribe resultados JSON por línea tras indicar versiones y plataform
 Al multiplicar el volumen por cinco, la mediana de tiempo subió aproximadamente 5,1 veces y la mediana del pico RSS aumentó 1,55 MiB. La dispersión de los tiempos aconseja repetir la prueba en cada destino. El tamaño final refleja identificadores breves y datos ficticios repetitivos.
 
 Este ensayo no mide tiempos de Gmail, cuotas, acceso concurrente, consultas analíticas, cifrado, cambios incrementales, restauración ni fallos abruptos. Tampoco mide el consumo en reposo del servicio. No usarlo para fijar requisitos mínimos, elegir lenguaje o dar por superadas las pruebas de seguridad.
+
+## Inventario con un buzón grande
+
+Medición del 1 de enero de 2027 (MH-P22) sobre el motor de la aplicación, no sobre el laboratorio anterior. Tres cuentas inventadas, cada una con 200 000 mensajes de 20 000 remitentes repartidos en diez años. Compara la revisión `24238e4` con la que añadió el detalle del inventario.
+
+| Operación | Antes | Después |
+| --- | --- | --- |
+| Actualizar la ventana con las tres cuentas completas | 5 680 ms | unos 0,3 ms |
+| Datos enviados a la ventana en cada actualización | 4 371 KiB | 3,4 KiB |
+| Confirmar una página de 50 con 150 000 mensajes guardados | unos 475 ms | 96 a 129 ms |
+
+La ventana pregunta cada segundo. Antes, cada pregunta recorría todos los mensajes, y el motor también los recontaba tras cada página. Ahora las cifras de un inventario se guardan en memoria hasta que cambian sus mensajes y solo se envían los cinco remitentes principales. El resto se pide al abrir el detalle.
+
+- **Primer cálculo.** La primera consulta de cada cuenta tras abrir la aplicación sigue recorriendo sus mensajes: unos 800 ms por cuenta de 200 000.
+- **Margen mientras lee.** En una cuenta que se está leyendo, las cifras de la tarjeta pueden ir hasta un 1 % por detrás. En cualquier otro estado, y siempre en el detalle, son exactas.
+- **Entorno.** WSL2 sobre Linux 6.18, 12 procesadores lógicos, compilación optimizada, base cifrada. Mediana de siete consultas; las páginas son muestras sueltas. No se ha medido en Windows ni con un buzón real de ese tamaño.
+
+~~~sh
+cargo run --release --locked -p mailherd-engine --example large_mailbox -- 200000 20000 3
+~~~
