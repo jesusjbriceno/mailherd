@@ -575,8 +575,8 @@ function conditionFields(prefix, provider) {
     field('domain', 'Dominio', input('domain', 'type="text" maxlength="160" placeholder="example.org"')) +
     field('days', 'Antigüedad mínima (días)', input('days', 'type="number" min="1" max="36500" step="1" inputmode="numeric"')) +
     field('unread', 'Lectura', select('unread', [['', 'Cualquiera'], ['false', 'Leídos'], ['true', 'Sin leer']])) +
-    field('limit', 'Tamaño estimado', select('limit', [['min', 'Desde'], ['max', 'Menos de']])) +
-    field('size', 'Límite (MiB)', input('size', 'type="number" min="0.001" max="1048576" step="any" inputmode="decimal"')) +
+    field('limit', 'Tamaño estimado', select('limit', [['', 'Cualquiera'], ['min', 'Desde'], ['max', 'Menos de']])) +
+    field('size', 'Límite (MiB)', input('size', 'type="number" min="0.001" max="1048576" step="any" inputmode="decimal" required disabled')) +
     '</div>' + (provider === 'outlook' ? '<p>Outlook no indica el tamaño: esa condición quedará sin comprobar.</p>' : '')
 }
 function addRule() {
@@ -617,8 +617,12 @@ function readConditions(part, name) {
   const unread = control('unread').value
   if (unread) conditions.push({ unread: unread === 'true' })
   const limit = control('size')
-  if (!limit.validity.valid) throw ruleProblem(name + ': el tamaño debe ser un número mayor que 0.', limit)
-  if (limit.value) conditions.push({ [control('limit').value === 'min' ? 'minBytes' : 'maxBytesExclusive']: Math.round(limit.value * mebibyte) })
+  const comparison = control('limit').value
+  if (comparison) {
+    if (!limit.validity.valid) throw ruleProblem(name + ': escribe el límite de tamaño, un número mayor que 0.', limit)
+    // Sizes are whole bytes: the next one up keeps both comparisons exact.
+    conditions.push({ [comparison === 'min' ? 'minBytes' : 'maxBytesExclusive']: Math.ceil(limit.value * mebibyte) })
+  }
   return conditions
 }
 function readRules() {
@@ -751,7 +755,11 @@ function closeRules() {
   ;[...content.querySelectorAll('[data-command=show_rules]')].find(b => b.dataset.account === account)?.focus()
 }
 rulesForm.addEventListener('submit', event => { event.preventDefault(); simulate() })
-rulesForm.addEventListener('input', rulesChanged)
+rulesForm.addEventListener('input', event => {
+  // Without a comparison the size does not count, so its limit cannot be filled in.
+  if (event.target.dataset.field === 'limit') event.target.closest('.conditions').querySelector('[data-field=size]').disabled = !event.target.value
+  rulesChanged()
+})
 rulesForm.addEventListener('click', event => {
   if (event.target.closest('#rules-add')) {
     rulesChanged()
