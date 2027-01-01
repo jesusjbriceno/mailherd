@@ -636,7 +636,7 @@ function readRules() {
   })
 }
 const ruleName = id => id.replace('regla-', 'Regla ')
-const mebibytes = bytes => (bytes / mebibyte).toLocaleString('es-ES', { maximumFractionDigits: 3 }) + ' MiB'
+const mebibytes = bytes => (bytes / mebibyte).toLocaleString('es-ES', { maximumFractionDigits: 6 }) + ' MiB'
 function conditionText(condition) {
   const [[kind, value]] = Object.entries(condition)
   return {
@@ -668,7 +668,8 @@ function exampleRow({ sender, received, unread, estimatedBytes, appliedRules, un
 function simulationHtml(data, rules) {
   const proposed = data.outcomes.archive
   const notes = [
-    proposed && '<b>MailHerd no sabe qué mensajes tienes destacados.</b> Puede haber alguno entre los que propondría archivar.',
+    !data.starredKnown && '<b>MailHerd no sabe qué mensajes tienes destacados</b> y no los protege por su cuenta.' +
+      (proposed ? ' Puede haber alguno entre los que propondría archivar.' : ''),
     data.fromPublished && 'La cuenta no está conectada. Son los datos de su último inventario completo.',
     !data.complete && 'El inventario no está completo. Faltan mensajes por contar.',
     data.cutoff && 'La antigüedad se cuenta hasta el ' + day(data.cutoff) + ', la fecha de corte del inventario.'
