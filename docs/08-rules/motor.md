@@ -51,6 +51,25 @@ Compartir únicamente plantillas revisadas. Sustituir direcciones, dominios y de
 
 Conservar revisiones inmutables con autor, fecha y motivo. Editar o recuperar una versión anterior crea una nueva revisión. El servicio deberá invalidar aprobaciones anteriores si cambian la revisión, el alcance, el mensaje, las protecciones o la autorización. El laboratorio solo lleva las referencias de versión en el resultado.
 
+## Simulación en la aplicación
+
+La aplicación de escritorio (MH-P23) lleva esta lógica a Rust en [rules.rs](../../crates/engine/src/rules.rs) y [simulation.rs](../../crates/engine/src/simulation.rs). Calcula sobre el inventario ya guardado de una cuenta, sin pedir nada al proveedor, y no tiene ruta de ejecución. Es una versión reducida del formato experimental:
+
+| Aspecto | Aplicación |
+| --- | --- |
+| Condiciones | Remitente, dominio, antigüedad mínima en días, lectura y tamaño estimado. Deben cumplirse todas. |
+| Excepciones | Las mismas condiciones. Basta una para dejar el mensaje fuera de esa regla. |
+| Acciones | Proteger y archivar, esta última solo como propuesta. |
+| Texto | Remitente y dominio no distinguen mayúsculas. El dominio debe coincidir entero, sin subdominios. |
+| Corte | La fecha de corte del inventario. |
+| Persistencia | Ninguna. Las reglas se pierden al salir de la pantalla. |
+
+Hay una diferencia deliberada con el laboratorio. MailHerd todavía no guarda qué mensajes están destacados, y el laboratorio retiene todo mensaje con ese dato desconocido, así que ninguna regla propondría nada. La aplicación simula de todos modos y lo avisa junto al resultado. Antes de que exista cualquier acción real habrá que leer y guardar los destacados.
+
+Tampoco se guardan etiquetas ni el tipo de mensaje: una regla no puede distinguir una promoción de un recibo del mismo remitente. En Outlook falta el tamaño, y esa condición queda como desconocida.
+
+Cada mensaje termina en un solo resultado: se propondría archivar, protegido, quizá protegido, por revisar, sin datos suficientes o sin cambios. «Por revisar» equivale a `location-unknown`: una regla de archivar coincide y otra no se ha podido comprobar.
+
 ## Explicación y ejecución futura
 
 Por cada regla, la traza incluye ruta y resultado de cada condición, resultado de la excepción, datos ausentes y coincidencia efectiva. El resultado del mensaje añade causa final y propuestas con capacidad. La interfaz resolverá las rutas contra la revisión exacta de la regla. La traza detallada pertenece a la vista autorizada y puede contener referencias locales. No volcarla en registros operativos.

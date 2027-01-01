@@ -27,6 +27,7 @@ Las versiones son objetivos de planificación. No se ha publicado una versión f
 | MH-P20 | [Paquete para Microsoft Store](docs/15-store/README.md) | En preparación. Falta la cuenta de desarrollador y la identidad definitiva |
 | MH-P21 | [Conexión con Outlook de solo lectura](docs/16-outlook/README.md) y sus pantallas | Conector y ventana terminados para cuentas personales. Probados solo con un servidor simulado. Falta [registrar MailHerd en Microsoft](docs/16-outlook/registro.md) y probar con una cuenta real |
 | MH-P22 | [Detalle del inventario](apps/desktop/ui/app.js): remitentes con buscador, meses y todas las cuentas juntas | Terminado y [medido con un buzón grande simulado](docs/05-technology/mediciones.md#inventario-con-un-buzón-grande). Falta verlo con un buzón grande real |
+| MH-P23 | [Reglas en modo simulación](docs/08-rules/motor.md#simulación-en-la-aplicación) sobre el inventario de una cuenta | Terminado y probado con datos inventados. No guarda reglas ni conoce los mensajes destacados. Falta verlo en Windows |
 
 ## Próxima tarea
 
