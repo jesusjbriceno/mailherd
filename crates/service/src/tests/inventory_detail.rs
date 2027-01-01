@@ -1,7 +1,7 @@
 // Tests for service overview light summaries and inventory detail (MH-P22, T2).
 use super::*;
 
-fn meta(id: &str, sender: Option<&str>, received: Option<i64>) -> Metadata {
+pub(super) fn meta(id: &str, sender: Option<&str>, received: Option<i64>) -> Metadata {
     Metadata {
         id: id.into(),
         thread: Some(format!("t-{id}")),
@@ -12,7 +12,7 @@ fn meta(id: &str, sender: Option<&str>, received: Option<i64>) -> Metadata {
     }
 }
 
-fn commit(engine: &Engine, account: &str, messages: Vec<Metadata>, next: Option<&str>) {
+pub(super) fn commit(engine: &Engine, account: &str, messages: Vec<Metadata>, next: Option<&str>) {
     let work = engine
         .reserve(account, 100)
         .expect("reserve")
@@ -34,7 +34,7 @@ fn commit(engine: &Engine, account: &str, messages: Vec<Metadata>, next: Option<
         .expect("commit");
 }
 
-fn test_service(dir: &TempDir) -> (Service, Engine) {
+pub(super) fn test_service(dir: &TempDir) -> (Service, Engine) {
     let engine = Engine::open(dir.db_path()).expect("open");
     let vault = Vault::new(dir.vault_dir());
     let service = Service::new(

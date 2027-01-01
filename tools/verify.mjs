@@ -47,4 +47,4 @@ assert(html.includes('data:image/svg+xml;base64,'))
 assert.doesNotMatch(html, /<script[^>]+src=|rel="stylesheet"|assets\/brand\/[^'"]+\.svg/)
 assert.equal(html.match(/<script>/g)?.length, 3)
 run('--test', '--test-isolation=none', 'tools/bench/capabilities.mjs',
-  'tools/bench/rules.test.mjs', 'tools/bench/agents.test.mjs', 'tools/bench/poc.test.mjs')
+  'tools/bench/rules.test.mjs', 'tools/bench/agents.test.mjs', 'tools/bench/poc.test.mjs', 'tools/window.test.mjs')

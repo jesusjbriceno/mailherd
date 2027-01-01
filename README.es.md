@@ -31,7 +31,8 @@ Ordenar años de correo suele obligarte a dar acceso a todos tus mensajes a un s
 | Pausar, cerrar o sufrir un apagón y continuar después | Disponible |
 | Inventarios cifrados y credenciales protegidas | Disponible en Windows |
 | Cuentas personales de Outlook, de solo lectura | En desarrollo. El conector y la ventana solo se han probado con un servidor simulado. No se puede conectar hasta registrar MailHerd en Microsoft |
-| Reglas, limpieza reversible y agentes | Previsto. Solo hay simulaciones locales con datos sintéticos |
+| Reglas | Solo simulación, una cuenta cada vez: muestra qué mensajes archivaría o protegería una regla y por qué. Las reglas no se guardan y nunca cambian tu correo. MailHerd no sabe qué mensajes están destacados |
+| Ejecución de reglas, limpieza reversible y agentes | Previsto. Solo hay laboratorios con datos sintéticos |
 | macOS y Linux | Previsto. El motor se prueba en ellos, pero aún no se pueden conectar cuentas reales |
 
 ## Privacidad desde el diseño

@@ -31,7 +31,8 @@ Cleaning up years of mail usually means giving a third-party service access to e
 | Pause, close or lose power, then resume | Available |
 | Encrypted inventories and protected credentials | Available on Windows |
 | Personal Outlook accounts, read-only | In development. The connector and the window have only been tested with a simulated server. Accounts cannot be connected until MailHerd is registered with Microsoft |
-| Rules, reversible cleanup and agents | Planned. Only local simulations with synthetic data exist |
+| Rules | Simulation only, one account at a time: see which messages a rule would archive or protect, and why. Rules are not saved and never change your mail. MailHerd does not know which messages are starred |
+| Running rules, reversible cleanup and agents | Planned. Only laboratories with synthetic data exist |
 | macOS and Linux | Planned. The engine is tested there, but real accounts cannot be connected yet |
 
 ## Privacy by design

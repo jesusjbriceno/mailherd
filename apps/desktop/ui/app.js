@@ -210,7 +210,7 @@ function card(item) {
     (['pending', 'partial'].includes(report.status) && active(report) ? '<progress aria-label="Inventario en curso"></progress>' : '') +
     '<dl class="figures">' + figures.map(([k, v]) => '<div><dt>' + k + '</dt><dd>' + (typeof v === 'number' ? number(v) : v) + '</dd></div>').join('') + '</dl>' +
     (senders.length ? '<ul class="senders">' + senders.map(({ sender, count }) => '<li><span>' + esc(sender ?? 'Remitente desconocido') + '</span><b>' + number(count) + '</b></li>').join('') + '</ul>' : '') +
-    notes.map(n => '<p>' + n + '</p>').join('') + '<div class="row">' + (shownReport.processed ? button('Ver detalle', 'show_detail', account.id) : '') + actions(item) + '</div></section>'
+    notes.map(n => '<p>' + n + '</p>').join('') + '<div class="row">' + (shownReport.processed ? button('Ver detalle', 'show_detail', account.id) + button('Probar reglas', 'show_rules', account.id) : '') + actions(item) + '</div></section>'
 }
 const connecting = provider => '<section class="card pad connect"><h2>Termina en el navegador</h2>' +
   '<p>Entra con la cuenta que quieres conectar y acepta el permiso. MailHerd volverá a mostrarse al terminar. Tienes cinco minutos.</p>' +
@@ -552,11 +552,237 @@ detailSearch.addEventListener('input', () => {
   searchTimer = setTimeout(() => { if (detailView) loadDetail() }, 200)
 })
 
+const rulesView = document.querySelector('#rules')
+const rulesTitle = document.querySelector('#rules-title')
+const rulesForm = document.querySelector('#rules-form')
+const rulesList = document.querySelector('#rules-list')
+const rulesError = document.querySelector('#rules-error')
+const rulesStatus = document.querySelector('#rules-status')
+const rulesResult = document.querySelector('#rules-result')
+const maxRules = 100
+const mebibyte = 1024 * 1024
+/** Open simulation: { account, attempt, created, busy }. Rules live only in the form. */
+let rulesOpen = null
+
+/** The same five conditions for the rule and for its exceptions. */
+function conditionFields(prefix, provider) {
+  const field = (name, label, control) => '<div class="field"><label for="' + prefix + name + '">' + label + '</label>' + control + '</div>'
+  const input = (name, attributes) => '<input id="' + prefix + name + '" data-field="' + name + '" autocomplete="off" spellcheck="false" ' + attributes + '>'
+  const select = (name, options) => '<select id="' + prefix + name + '" data-field="' + name + '">' +
+    options.map(([value, text]) => '<option value="' + value + '">' + text + '</option>').join('') + '</select>'
+  return '<div class="conditions">' +
+    field('sender', 'Remitente', input('sender', 'type="text" maxlength="160" placeholder="avisos@example.org"')) +
+    field('domain', 'Dominio', input('domain', 'type="text" maxlength="160" placeholder="example.org"')) +
+    field('days', 'Antigüedad mínima (días)', input('days', 'type="number" min="1" max="36500" step="1" inputmode="numeric"')) +
+    field('unread', 'Lectura', select('unread', [['', 'Cualquiera'], ['false', 'Leídos'], ['true', 'Sin leer']])) +
+    field('limit', 'Tamaño estimado', select('limit', [['', 'Cualquiera'], ['min', 'Desde'], ['max', 'Menos de']])) +
+    field('size', 'Límite (MiB)', input('size', 'type="number" min="0.001" max="1048576" step="any" inputmode="decimal" required disabled')) +
+    '</div>' + (provider === 'outlook' ? '<p>Outlook no indica el tamaño: esa condición quedará sin comprobar.</p>' : '')
+}
+function addRule() {
+  const prefix = 'rule-' + ++rulesOpen.created + '-'
+  const provider = accountProvider(rulesOpen.account)
+  rulesList.insertAdjacentHTML('beforeend', '<fieldset class="card pad rule"><legend></legend>' +
+    '<div class="field"><label for="' + prefix + 'action">Qué haría</label><select id="' + prefix + 'action" data-field="action">' +
+    '<option value="archive">Proponer archivar</option><option value="protect">Proteger</option></select></div>' +
+    '<h2>Mensajes que cumplen todo esto</h2><div data-part="when">' + conditionFields(prefix, provider) + '</div>' +
+    '<details data-part="except"><summary>Excepciones</summary><p>Quedan fuera de esta regla los mensajes que cumplan alguna de estas condiciones.</p>' +
+    conditionFields(prefix + 'except-', provider) + '</details>' +
+    '<div class="row"><button type="button" class="btn" data-remove>Quitar regla</button></div></fieldset>')
+  numberRules()
+  return rulesList.lastElementChild
+}
+function numberRules() {
+  const rules = [...rulesList.children]
+  for (const [index, rule] of rules.entries()) {
+    rule.querySelector('legend').textContent = 'Regla ' + (index + 1)
+    const remove = rule.querySelector('[data-remove]')
+    remove.hidden = rules.length === 1
+    remove.setAttribute('aria-label', 'Quitar regla ' + (index + 1))
+  }
+  document.querySelector('#rules-add').disabled = rules.length >= maxRules
+}
+/** A message for the user and the control where it can be solved. */
+const ruleProblem = (text, control) => Object.assign(new Error(text), { control })
+function readConditions(part, name) {
+  const control = field => part.querySelector('[data-field=' + field + ']')
+  const conditions = []
+  for (const field of ['sender', 'domain']) {
+    const value = control(field).value.trim()
+    if (value) conditions.push({ [field]: value })
+  }
+  const days = control('days')
+  if (!days.validity.valid) throw ruleProblem(name + ': los días deben ser un número entero entre 1 y 36.500.', days)
+  if (days.value) conditions.push({ minAgeDays: Number(days.value) })
+  const unread = control('unread').value
+  if (unread) conditions.push({ unread: unread === 'true' })
+  const limit = control('size')
+  const comparison = control('limit').value
+  if (comparison) {
+    if (!limit.validity.valid) throw ruleProblem(name + ': escribe el límite de tamaño, un número entre 0,001 y 1.048.576 MiB.', limit)
+    // Sizes are whole bytes: the next one up keeps both comparisons exact.
+    conditions.push({ [comparison === 'min' ? 'minBytes' : 'maxBytesExclusive']: Math.ceil(limit.value * mebibyte) })
+  }
+  return conditions
+}
+function readRules() {
+  return [...rulesList.children].map((rule, index) => {
+    const name = 'Regla ' + (index + 1)
+    const when = rule.querySelector('[data-part=when]')
+    const conditions = readConditions(when, name)
+    if (!conditions.length) throw ruleProblem(name + ': rellena al menos una condición.', when.querySelector('input'))
+    return { id: 'regla-' + (index + 1), action: rule.querySelector('[data-field=action]').value, when: conditions,
+      except: readConditions(rule.querySelector('[data-part=except]'), name + ', excepciones') }
+  })
+}
+const ruleName = id => id.replace('regla-', 'Regla ')
+/** Five decimals hide the byte rounded up, so the limit reads as it was typed. */
+const mebibytes = bytes => (bytes / mebibyte).toLocaleString('es-ES', { maximumFractionDigits: 5 }) + ' MiB'
+function conditionText(condition) {
+  const [[kind, value]] = Object.entries(condition)
+  return {
+    sender: () => 'de ' + value, domain: () => 'del dominio ' + value.replace(/^@/, ''),
+    minAgeDays: () => 'con ' + plural(value, 'día', 'días') + ' o más', unread: () => value ? 'sin leer' : 'leídos',
+    minBytes: () => 'desde ' + mebibytes(value), maxBytesExclusive: () => 'de menos de ' + mebibytes(value)
+  }[kind]()
+}
+const ruleText = ({ action, when, except }) => (action === 'archive' ? 'Archivar' : 'Proteger') + ' los mensajes ' + when.map(conditionText).join(', ') +
+  (except.length ? '. Excepto: ' + except.map(conditionText).join('; o ') : '') + '.'
+const outcomes = [
+  ['archive', 'Propondría archivar', 'Cumplen una regla de archivar y ninguna los protege.'],
+  ['protected', 'Protegidos', 'Los protege una regla. Ninguna otra propone nada sobre ellos.'],
+  ['protectionUnknown', 'Quizá protegidos', 'Falta un dato para saber si una regla los protege. No propondría nada.'],
+  ['reviewNeeded', 'Por revisar', 'Una regla los archivaría, pero otra de archivar no se ha podido comprobar. No propondría nada.'],
+  ['incomplete', 'Sin datos suficientes', 'Falta un dato para saber si cumplen una regla de archivar. No propondría nada.'],
+  ['noMatch', 'Sin cambios', 'Ninguna regla les afecta.']
+]
+const missingNames = { sender: 'remitente', domain: 'dominio', received: 'fecha', unread: 'lectura', estimatedBytes: 'tamaño' }
+function exampleRow({ sender, received, unread, estimatedBytes, appliedRules, unknownRules }) {
+  const facts = [received === null ? 'Fecha desconocida' : day(received),
+    unread === null ? 'lectura desconocida' : unread ? 'sin leer' : 'leído',
+    estimatedBytes === null ? 'tamaño desconocido' : size(estimatedBytes)]
+  const why = [appliedRules.length && 'Cumple: ' + appliedRules.map(ruleName).join(', '),
+    unknownRules.length && 'Sin comprobar: ' + unknownRules.map(ruleName).join(', ')].filter(Boolean).join('. ')
+  return '<li><span>' + esc(sender ?? 'Remitente desconocido') + '<br><small>' + facts.join(' · ') + '</small></span>' +
+    (why ? '<small class="why">' + esc(why) + '</small>' : '') + '</li>'
+}
+function simulationHtml(data, rules) {
+  const proposed = data.outcomes.archive
+  const notes = [
+    !data.starredKnown && '<b>MailHerd no sabe qué mensajes tienes destacados</b> y no los protege por su cuenta.' +
+      (proposed ? ' Puede haber alguno entre los que propondría archivar.' : ''),
+    data.fromPublished && 'La cuenta no está conectada. Son los datos de su último inventario completo.',
+    !data.complete && 'El inventario no está completo. Faltan mensajes por contar.',
+    data.cutoff && 'La antigüedad se cuenta hasta el ' + day(data.cutoff) + ', la fecha de corte del inventario.'
+  ].filter(Boolean)
+  return '<section class="card pad" aria-labelledby="rules-summary"><h2 id="rules-summary" tabindex="-1">De ' + plural(data.total, 'mensaje', 'mensajes') +
+    ', propondría archivar ' + number(proposed) + '</h2>' + notes.map(n => '<p>' + n + '</p>').join('') +
+    outcomes.filter(([key]) => data.outcomes[key]).map(([key, label, text]) => {
+      const rows = data.examples[key]
+      return '<details class="outcome"><summary><span>' + label + '</span><b>' + number(data.outcomes[key]) + '</b></summary><p>' + text +
+        (rows.length < data.outcomes[key] ? ' Se muestran los ' + number(rows.length) + ' más recientes.' : '') + '</p><ul class="senders">' + rows.map(exampleRow).join('') + '</ul></details>'
+    }).join('') + '</section>' +
+    '<section class="card pad" aria-labelledby="rules-each"><h2 id="rules-each">Qué hace cada regla</h2>' + data.rules.map((stats, index) => {
+      const missing = Object.keys(missingNames).filter(name => stats.missing[name]).map(name => missingNames[name])
+      const figures = [['Cumplen', stats.matched], ['Exceptuados', stats.exempted], ['Se aplica a', stats.applied], ['Sin comprobar', stats.unknown]]
+      return '<h3>' + esc(ruleName(stats.id)) + '</h3><p>' + esc(ruleText(rules[index])) + '</p><dl class="figures">' +
+        figures.map(([k, v]) => '<div><dt>' + k + '</dt><dd>' + number(v) + '</dd></div>').join('') + '</dl>' +
+        (stats.unknown ? '<p>En algunos mensajes falta: ' + missing.join(', ') + '. Un dato que falta nunca cuenta como coincidencia.</p>' : '')
+    }).join('') + '</section>'
+}
+async function simulate() {
+  const view = rulesOpen
+  if (view.busy) return
+  clearResult()
+  let rules
+  try { rules = readRules() } catch (problem) {
+    if (!problem.control) throw problem
+    rulesError.textContent = problem.message
+    const closed = problem.control.closest('details')
+    if (closed) closed.open = true
+    problem.control.setAttribute('aria-invalid', 'true')
+    problem.control.focus()
+    return
+  }
+  const attempt = view.attempt
+  view.busy = true
+  rulesStatus.textContent = 'Calculando…'
+  try {
+    const data = await invoke('simulate_rules', { account: view.account, rules })
+    // The rules changed or the view closed meanwhile: this answer is not theirs.
+    if (view !== rulesOpen || attempt !== view.attempt) return
+    rulesStatus.textContent = ''
+    rulesResult.innerHTML = simulationHtml(data, rules)
+    rulesResult.querySelector('#rules-summary').focus()
+  } catch (error) {
+    if (view !== rulesOpen || attempt !== view.attempt) return
+    rulesStatus.textContent = ''
+    if (String(error) !== 'denied') { rulesError.textContent = errorText('', error); return }
+    // A simulation never needs a connection: it is denied when the account is gone.
+    closeRules()
+    fail('unknown-account')
+  } finally { if (attempt === view.attempt) view.busy = false }
+}
+/** A result only stands next to the rules that produced it. */
+function clearResult() {
+  rulesOpen.attempt++
+  rulesOpen.busy = false
+  for (const marked of rulesList.querySelectorAll('[aria-invalid]')) marked.removeAttribute('aria-invalid')
+  rulesError.textContent = ''
+  rulesResult.textContent = ''
+  rulesStatus.textContent = ''
+}
+function rulesChanged() {
+  const stale = rulesResult.firstChild || rulesOpen.busy
+  clearResult()
+  if (stale) rulesStatus.textContent = 'Has cambiado las reglas. Simula otra vez para ver el resultado.'
+}
+function openRules(account) {
+  rulesOpen = { account, attempt: 0, created: 0, busy: false }
+  rulesList.textContent = ''
+  clearResult()
+  addRule()
+  rulesTitle.textContent = 'Probar reglas en ' + (overviewItems.find(i => i.account.id === account)?.account.displayName ?? '')
+  content.hidden = true
+  rulesView.hidden = false
+  scrollTo(0, 0)
+  rulesTitle.focus()
+}
+function closeRules() {
+  const { account } = rulesOpen ?? {}
+  rulesOpen = null
+  rulesView.hidden = true
+  rulesList.textContent = rulesResult.textContent = ''
+  content.hidden = false
+  ;[...content.querySelectorAll('[data-command=show_rules]')].find(b => b.dataset.account === account)?.focus()
+}
+rulesForm.addEventListener('submit', event => { event.preventDefault(); simulate() })
+rulesForm.addEventListener('input', event => {
+  // Without a comparison the size does not count, so its limit cannot be filled in.
+  if (event.target.dataset.field === 'limit') event.target.closest('.conditions').querySelector('[data-field=size]').disabled = !event.target.value
+  rulesChanged()
+})
+rulesForm.addEventListener('click', event => {
+  if (event.target.closest('#rules-add')) {
+    rulesChanged()
+    addRule().querySelector('select').focus()
+  } else if (event.target.closest('[data-remove]')) {
+    const rule = event.target.closest('fieldset')
+    const next = rule.nextElementSibling ?? rule.previousElementSibling
+    rule.remove()
+    numberRules()
+    rulesChanged()
+    next.querySelector('select').focus()
+  }
+})
+
 const connectProvider = command => ({ add_gmail: 'gmail', add_outlook: 'outlook' })[command]
 async function run(command, account, target) {
   if (command === 'show_guide' || command === 'hide_guide') { guideOpen = command === 'show_guide'; return }
   if (command === 'show_detail') { await openDetail(account); return }
   if (command === 'close_detail') { closeDetail(); return }
+  if (command === 'show_rules') { openRules(account); return }
+  if (command === 'close_rules') { closeRules(); return }
   if (command === 'show_imap') { openImap(); return }
   if (command === 'reconnect_imap') { openImap(account); return }
   const provider = connectProvider(command) ?? (account ? accountProvider(account) : '')

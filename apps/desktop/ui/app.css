@@ -48,3 +48,25 @@ progress { width: 100%; height: 12px; margin-top: 14px; accent-color: var(--cora
 .months li { display: grid; grid-template-columns: 92px minmax(0, 1fr) minmax(56px, auto); align-items: center; gap: 12px; padding: 4px 0; }
 .months .meter { margin: 0; }
 .months b { text-align: right; }
+#rules .title h1 { margin-top: 18px; overflow-wrap: anywhere; }
+#rules .title h1:focus, #rules-summary:focus { outline: none; }
+#rules-list, #rules-result { display: grid; gap: 19px; }
+#rules-list + p, #rules-form .row, #rules-status { margin-top: 14px; }
+.rule { min-width: 0; margin: 0; }
+.rule legend { padding: 0 8px; font: 750 18px/1.2 var(--mh-display); }
+.rule h2 { margin-top: 18px; font-size: 15px; }
+.rule .field { display: grid; gap: 4px; align-content: end; min-width: 0; }
+.rule label { font-size: 14px; font-weight: 650; }
+.rule input, .rule select { width: 100%; }
+.rule [aria-invalid] { border: 2px solid var(--mh-focus); }
+.conditions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 12px; margin-top: 10px; }
+#rules-result h2 { font-size: 18px; }
+#rules-result h3 { margin-top: 18px; font-size: 15px; }
+.outcome { margin-top: 10px; border-top: 1px solid var(--line); }
+.outcome summary { display: flex; justify-content: space-between; gap: 12px; }
+.outcome summary::before { content: "▸"; }
+.outcome[open] > summary::before { content: "▾"; }
+.outcome summary span { flex: 1; }
+.outcome .why { flex: none; max-width: 45%; text-align: right; }
+.rule [hidden] { display: none; }
+@media (max-width: 520px) { .outcome li { display: block; } .outcome .why { display: block; max-width: none; text-align: left; } }

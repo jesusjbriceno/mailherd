@@ -21,6 +21,15 @@ El primer comando muestra el resumen y el segundo la traza por condición. Ambos
 
 El campo `kind` procede exclusivamente de la anotación ficticia `fixture_type`. El laboratorio asume etiquetas vacías y mensajes sin destacar salvo variación expresa. No existe aún un clasificador de facturas, promociones o alertas. Estas señales no están garantizadas por la proyección inicial de Gmail. En ausencia de evidencia se aplica la lógica de [datos desconocidos](motor.md).
 
+## Pruebas de la aplicación
+
+Las pruebas de [la lógica](../../crates/engine/tests/rules.rs) repiten en Rust los casos del laboratorio que caben en la versión reducida. Las de [la simulación](../../crates/engine/tests/rules_simulation.rs) comprueban recuentos, separación de cuentas y que la base no cambia. Al escribirla se compararon ambos motores con 72 parejas de mensaje y conjunto de reglas, sin diferencias, indicando al laboratorio que ningún mensaje estaba destacado. Esa comparación no forma parte de las pruebas automáticas. Las de [la ventana](../../tools/window.test.mjs) comprueban el formulario y los avisos del resultado.
+
+~~~sh
+cargo test --locked -p mailherd-engine --test rules --test rules_simulation
+node tools/window.test.mjs
+~~~
+
 ## Cobertura de los casos de aceptación
 
 | Casos de [MH-P02](../01-product/aceptacion.md) | Evidencia y límites |

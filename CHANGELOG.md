@@ -12,6 +12,7 @@ Este archivo recoge los cambios de MailHerd. Sigue el formato de [Keep a Changel
 - Conector IMAP de solo lectura con contraseña de aplicación, comprobado por TLS en el puerto 993. Probado solo con un servidor simulado; todavía no con una cuenta real.
 - Conector de solo lectura para cuentas personales de Outlook con el permiso `Mail.ReadBasic`. Probado solo con un servidor simulado. No se puede usar hasta registrar MailHerd en Microsoft.
 - Detalle del inventario de una cuenta o de todas juntas: todos los remitentes con buscador y mensajes por mes. Solo usa datos ya guardados. Indica los remitentes y fechas desconocidos y los inventarios sin completar.
+- Reglas en modo simulación sobre el inventario de una cuenta. Combinan remitente, dominio, antigüedad, lectura y tamaño, con excepciones, y solo pueden proponer archivar o proteger. La ventana muestra cuántos mensajes afectaría cada regla, el motivo y algunos ejemplos. No se guardan, no cambian el correo y avisan de que no se sabe qué mensajes están destacados.
 - Autorización OAuth con PKCE y retorno por loopback. Cada cuenta de Gmail tiene su propio acceso de Google.
 - Inventario reanudable con cuentas, trabajos, confirmación de lotes y transiciones de estado.
 - Inventarios cifrados con SQLCipher en Windows. La clave se guarda protegida con DPAPI.
@@ -32,4 +33,4 @@ Este archivo recoge los cambios de MailHerd. Sigue el formato de [Keep a Changel
 - Alcance de solo lectura y aislamiento de datos por cuenta.
 - Pruebas automatizadas de credenciales, cifrado, separación de cuentas y lectura IMAP de solo lectura contra un servidor simulado.
 
-Pendiente para próximas entregas: varias cuentas reales a la vez, un buzón grande real, instalar y probar los conectores de IMAP y Outlook con cuentas reales, instaladores firmados, reglas en la aplicación, limpieza reversible, agentes con acciones y una auditoría de seguridad independiente.
+Pendiente para próximas entregas: varias cuentas reales a la vez, un buzón grande real, instalar y probar los conectores de IMAP y Outlook con cuentas reales, instaladores firmados, guardar y ejecutar reglas, limpieza reversible, agentes con acciones y una auditoría de seguridad independiente.

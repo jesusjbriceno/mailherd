@@ -55,6 +55,7 @@ La ventana pregunta cada segundo. Antes, cada pregunta recorría todos los mensa
 
 - **Primer cálculo.** La primera consulta de cada cuenta tras abrir la aplicación sigue recorriendo sus mensajes: unos 800 ms por cuenta de 200 000.
 - **Margen mientras lee.** En una cuenta que se está leyendo, las cifras de la tarjeta pueden ir hasta un 1 % por detrás. En cualquier otro estado, y siempre en el detalle, son exactas.
+- **Simular reglas (MH-P23).** Cuatro reglas sobre una cuenta de 200 000 mensajes tardan unos 250 ms. Recorre los mensajes sin cargarlos todos en memoria.
 - **Entorno.** WSL2 sobre Linux 6.18, 12 procesadores lógicos, compilación optimizada, base cifrada. Mediana de siete consultas; las páginas son muestras sueltas. No se ha medido en Windows ni con un buzón real de ese tamaño.
 
 ~~~sh

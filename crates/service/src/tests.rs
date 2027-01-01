@@ -14,6 +14,7 @@ static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
 
 mod inventory_detail;
 mod outlook;
+mod rules_simulation;
 
 struct TempDir(PathBuf);
 

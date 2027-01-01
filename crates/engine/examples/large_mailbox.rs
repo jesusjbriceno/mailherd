@@ -7,7 +7,8 @@
 //! The database is encrypted, as on Windows, and deleted at the end.
 
 use mailherd_engine::{
-    CommitBatch, Engine, MailProvider, Metadata, Page, ProviderError, SAMPLE_CUTOFF,
+    CommitBatch, Condition, Engine, MailProvider, Metadata, Page, ProviderError, Rule, RuleAction,
+    SAMPLE_CUTOFF,
 };
 use rusqlite::Connection;
 use std::path::Path;
@@ -266,6 +267,62 @@ fn measure_queries(path: &Path) {
     }
 }
 
+fn measure_rule_simulation(engine: &Engine, account: &str) {
+    let owner = engine.owner_access();
+    let rules = vec![
+        Rule {
+            id: "protect-small-unread".to_string(),
+            when: vec![Condition::Unread(true), Condition::MaxBytesExclusive(8_000)],
+            except: Vec::new(),
+            action: RuleAction::Protect,
+        },
+        Rule {
+            id: "archive-old-large".to_string(),
+            when: vec![Condition::MinAgeDays(365), Condition::MinBytes(20_000)],
+            except: vec![Condition::Domain("list000.example.test".to_string())],
+            action: RuleAction::Archive,
+        },
+        Rule {
+            id: "archive-list042".to_string(),
+            when: vec![
+                Condition::Domain("list042.example.test".to_string()),
+                Condition::MinAgeDays(90),
+            ],
+            except: vec![Condition::Unread(true)],
+            action: RuleAction::Archive,
+        },
+        Rule {
+            id: "archive-sender0".to_string(),
+            when: vec![Condition::Sender(
+                "sender00000@list000.example.test".to_string(),
+            )],
+            except: Vec::new(),
+            action: RuleAction::Archive,
+        },
+    ];
+    let mut sim = None;
+    let ms = time(|| {
+        sim = Some(
+            engine
+                .simulate_rules(&owner, account, &rules)
+                .expect("simulate_rules"),
+        );
+    });
+    let sim = sim.expect("simulation");
+    println!(
+        "rule simulation ({} rules, {} messages): {ms:8.1} ms \
+         (protected={}, protection_unknown={}, archive={}, review={}, incomplete={}, no_match={})",
+        rules.len(),
+        sim.total,
+        sim.outcomes.protected,
+        sim.outcomes.protection_unknown,
+        sim.outcomes.archive,
+        sim.outcomes.review_needed,
+        sim.outcomes.incomplete,
+        sim.outcomes.no_match,
+    );
+}
+
 fn main() {
     let args: Vec<usize> = std::env::args()
         .skip(1)
@@ -298,6 +355,7 @@ fn main() {
         let ms = time(|| drop(engine.report(&owner, "account-0").expect("report")));
         println!("one report: {ms:8.1} ms, made of:");
         measure_queries(&path);
+        measure_rule_simulation(&engine, "account-0");
         engine
             .start_inventory("account-0", "again", SAMPLE_CUTOFF)
             .expect("restart");
