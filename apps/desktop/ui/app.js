@@ -547,6 +547,8 @@ function closeDetail() {
 }
 detailSearch.addEventListener('input', () => {
   clearTimeout(searchTimer)
+  // An answer still on its way belongs to the previous text.
+  if (detailView) detailView.attempt++
   searchTimer = setTimeout(() => { if (detailView) loadDetail() }, 200)
 })
 
