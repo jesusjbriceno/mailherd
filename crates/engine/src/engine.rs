@@ -701,67 +701,77 @@ impl Engine {
         _owner: &OwnerAccess,
         account: &str,
     ) -> Result<AccountDetailData, EngineError> {
-        for _ in 0..3 {
-            let (info, current, published, keep) = self.read(|tx| {
-                let info = load_account(tx, account)?;
-                let current = latest_run(tx, account)?;
-                let published = published_run(tx, account)?;
-                let keep = keep_run_ids(current.as_ref(), published.as_ref());
-                Ok((info, current, published, keep))
-            })?;
-            let (from_published, chosen) = if info.state != "connected" && published.is_some() {
-                (true, published)
-            } else {
-                (false, current)
+        // One snapshot: the account, the choice of run and its figures agree.
+        let epoch = self.store.cache().epoch();
+        let (info, from_published, chosen, keep) = self.read(|tx| {
+            let info = load_account(tx, account)?;
+            let current = latest_run(tx, account)?;
+            let published = published_run(tx, account)?;
+            let keep = keep_run_ids(current.as_ref(), published.as_ref());
+            let from_published = info.state != "connected" && published.is_some();
+            let Some(run) = (if from_published { published } else { current }) else {
+                return Ok((info, false, None, keep));
             };
-            let Some(run) = chosen else {
-                return Ok(AccountDetailData {
-                    account: info,
-                    from_published: false,
-                    status: "pending".to_string(),
-                    complete: false,
-                    cutoff: 0,
-                    processed: 0,
-                    excluded_after_cutoff: 0,
-                    threads: 0,
-                    unread: 0,
-                    read: 0,
-                    unknown_read: 0,
-                    estimated_bytes: 0,
-                    known: 0,
-                    missing: 0,
-                    retry_at: None,
-                    cause: None,
-                    senders: BTreeMap::new(),
-                    periods: BTreeMap::new(),
-                });
+            let figures = match self
+                .store
+                .cache()
+                .get(&run.run_id, run.version, false, false)
+            {
+                Some(figures) => figures,
+                None => Arc::new(compute_figures(tx, &run.run_id)?),
             };
-            let Some((run, figures)) = self.load_or_compute_figures(account, run, false, &keep)?
-            else {
-                continue;
-            };
+            Ok((info, from_published, Some((run, figures)), keep))
+        })?;
+        let Some((run, figures)) = chosen else {
             return Ok(AccountDetailData {
                 account: info,
-                from_published,
-                status: run_status(&run.state).to_string(),
-                complete: run.state == "complete",
-                cutoff: run.cutoff,
-                processed: figures.processed,
-                excluded_after_cutoff: figures.excluded_after_cutoff,
-                threads: figures.threads,
-                unread: figures.unread,
-                read: figures.read,
-                unknown_read: figures.unknown_read,
-                estimated_bytes: figures.estimated_bytes,
-                known: figures.known,
-                missing: figures.missing,
-                retry_at: run.retry_at,
-                cause: run.cause,
-                senders: figures.senders.clone(),
-                periods: figures.periods.clone(),
+                from_published: false,
+                status: "pending".to_string(),
+                complete: false,
+                cutoff: 0,
+                processed: 0,
+                excluded_after_cutoff: 0,
+                threads: 0,
+                unread: 0,
+                read: 0,
+                unknown_read: 0,
+                estimated_bytes: 0,
+                known: 0,
+                missing: 0,
+                retry_at: None,
+                cause: None,
+                senders: BTreeMap::new(),
+                periods: BTreeMap::new(),
             });
-        }
-        Err(EngineError::Stale)
+        };
+        self.store.cache().insert(
+            epoch,
+            account,
+            &run.run_id,
+            run.version,
+            Arc::clone(&figures),
+            &keep,
+        );
+        Ok(AccountDetailData {
+            account: info,
+            from_published,
+            status: run_status(&run.state).to_string(),
+            complete: run.state == "complete",
+            cutoff: run.cutoff,
+            processed: figures.processed,
+            excluded_after_cutoff: figures.excluded_after_cutoff,
+            threads: figures.threads,
+            unread: figures.unread,
+            read: figures.read,
+            unknown_read: figures.unknown_read,
+            estimated_bytes: figures.estimated_bytes,
+            known: figures.known,
+            missing: figures.missing,
+            retry_at: run.retry_at,
+            cause: run.cause,
+            senders: figures.senders.clone(),
+            periods: figures.periods.clone(),
+        })
     }
 
     fn load_current_figures(

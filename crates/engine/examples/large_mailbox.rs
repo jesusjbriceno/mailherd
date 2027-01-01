@@ -195,13 +195,13 @@ fn measure_overview(engine: &Engine, label: &str) {
     let mut light_bytes = 0;
     let light_ms = time(|| light_bytes = overview_light(engine));
     println!(
-        "overview (light), {label}: {light_ms:8.3} ms, {:7.1} KiB of JSON",
+        "light overview, {label}: {light_ms:8.3} ms, {:7.1} KiB of JSON",
         light_bytes as f64 / 1024.0
     );
     let mut full_bytes = 0;
     let full_ms = time(|| full_bytes = overview_full(engine));
     println!(
-        "overview (full),  {label}: {full_ms:8.3} ms, {:7.1} KiB of JSON",
+        "overview, {label}: {full_ms:8.3} ms, {:7.1} KiB of JSON",
         full_bytes as f64 / 1024.0
     );
 }

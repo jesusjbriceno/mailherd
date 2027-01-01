@@ -534,7 +534,7 @@ impl Service {
                 processed: d.processed,
             });
         }
-        let needle = query.unwrap_or("").trim().to_lowercase();
+        let needle = fold_case(query.unwrap_or("").trim());
         let distinct_senders = senders_map.len();
         let mut senders: Vec<SenderCount> = senders_map
             .into_iter()
@@ -544,7 +544,7 @@ impl Service {
                 } else {
                     sender
                         .as_deref()
-                        .is_some_and(|s| s.to_lowercase().contains(&needle))
+                        .is_some_and(|s| fold_case(s).contains(&needle))
                 }
             })
             .map(|(sender, count)| SenderCount { sender, count })
@@ -1726,6 +1726,15 @@ fn round(
     };
     *failures = 0;
     next
+}
+
+/// Case folding that never depends on the neighbouring letters, unlike
+/// `str::to_lowercase` with a final sigma: a substring stays a substring.
+fn fold_case(text: &str) -> String {
+    text.to_uppercase()
+        .chars()
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 fn ensure_known_provider(provider: &str) -> Result<(), ServiceError> {

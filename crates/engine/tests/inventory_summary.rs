@@ -396,3 +396,43 @@ fn account_detail_uses_published_when_disconnected() {
         BTreeMap::from([(Some("pub@example.test".to_string()), 1)])
     );
 }
+
+#[test]
+fn account_detail_never_mixes_two_moments() {
+    let db = TempDb::new();
+    let engine = db.engine();
+    let other = engine.handle().expect("handle");
+    let owner = engine.owner_access();
+    for n in 0..150 {
+        let id = format!("M{n}");
+        engine
+            .add_account(&id, "M", "synthetic", None)
+            .expect("add");
+        let generation = engine.authorize(&id, None).expect("auth");
+        engine.start_inventory(&id, "r1", CUTOFF).expect("start 1");
+        commit(&engine, &id, vec![meta("m1", None, None)], None);
+        engine.start_inventory(&id, "r2", CUTOFF).expect("start 2");
+        commit(
+            &engine,
+            &id,
+            vec![meta("m1", None, None), meta("m2", None, None)],
+            Some("c"),
+        );
+        let detail = thread::scope(|scope| {
+            scope.spawn(|| other.disconnect(&id, generation).expect("disconnect"));
+            engine.account_detail(&owner, &id).expect("detail")
+        });
+        let seen = (
+            detail.account.state.as_str(),
+            detail.status.as_str(),
+            detail.processed,
+        );
+        assert!(
+            matches!(
+                seen,
+                ("connected", "partial", 2) | ("disconnected", "complete", 1)
+            ),
+            "{seen:?}"
+        );
+    }
+}

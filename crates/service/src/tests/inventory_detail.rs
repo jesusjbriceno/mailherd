@@ -464,3 +464,24 @@ fn detail_caps_senders_at_200_and_reports_total_matches() {
     assert!(keys.contains(&"matchedSenders"));
     assert!(!keys.contains(&"cursor"));
 }
+
+#[test]
+fn search_finds_a_substring_despite_the_final_sigma() {
+    let dir = TempDir::new();
+    let (service, engine) = test_service(&dir);
+    engine
+        .ensure_started("A", "A", SAMPLE_PROVIDER, "r", SAMPLE_CUTOFF)
+        .expect("start");
+    commit(
+        &engine,
+        "A",
+        vec![meta("1", Some("ΌΣΚΑΡ@x.test"), None)],
+        None,
+    );
+    for query in ["ΌΣ", "όσ", "όσκαρ"] {
+        assert_eq!(
+            service.detail(None, Some(query)).unwrap().matched_senders,
+            1
+        );
+    }
+}
