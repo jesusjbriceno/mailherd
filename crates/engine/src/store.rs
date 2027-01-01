@@ -103,8 +103,8 @@ struct CachedRun {
 }
 
 struct ReportCacheInner {
-    /// Incremented on every `delete_account_data` so a concurrent reader that
-    /// computed figures before the deletion cannot re-insert them afterwards.
+    /// Incremented when rows are deleted, so a concurrent reader that computed
+    /// figures before the deletion cannot re-insert them afterwards.
     epoch: u64,
     entries: HashMap<String, CachedRun>,
 }
@@ -133,8 +133,7 @@ impl ReportCache {
         &self,
         run_id: &str,
         run_version: u64,
-        is_running: bool,
-        allow_stale_running: bool,
+        reuse_slightly_behind: bool,
     ) -> Option<Arc<RunFigures>> {
         let guard = self.inner.lock().expect("report cache poisoned");
         let entry = guard.entries.get(run_id)?;
@@ -142,7 +141,7 @@ impl ReportCache {
             return None;
         }
         let age = run_version - entry.version;
-        let max_age = if is_running && allow_stale_running {
+        let max_age = if reuse_slightly_behind {
             entry.figures.processed / 5_000
         } else {
             0
@@ -658,7 +657,7 @@ mod tests {
     #[test]
     fn a_deletion_drops_figures_and_refuses_those_computed_before_it() {
         let cache = ReportCache::new();
-        let held = |run: &str| cache.get(run, 1, false, false).is_some();
+        let held = |run: &str| cache.get(run, 1, false).is_some();
         let keep = |run: &str| vec![run.to_string()];
         let before = cache.epoch();
         cache.insert(before, "A", "run-1", 1, figures(1), &keep("run-1"));
@@ -677,8 +676,8 @@ mod tests {
         let keep = |run: &str| vec![run.to_string()];
         cache.insert(0, "A", "run-1", 1, figures(1), &keep("run-1"));
         cache.insert(0, "A", "run-2", 1, figures(1), &keep("run-2"));
-        assert!(cache.get("run-1", 1, false, false).is_none());
-        assert!(cache.get("run-2", 1, false, false).is_some());
+        assert!(cache.get("run-1", 1, false).is_none());
+        assert!(cache.get("run-2", 1, false).is_some());
     }
 
     #[test]

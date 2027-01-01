@@ -652,7 +652,9 @@ impl Engine {
 
     /// Current report of one account. Denied generically for unknown accounts.
     pub fn report(&self, _owner: &OwnerAccess, account: &str) -> Result<Report, EngineError> {
-        let Some((run, figures)) = self.load_current_figures(account, false)? else {
+        let (_, Some((run, figures))) =
+            self.load_figures(account, false, |_, current, _| current)?
+        else {
             return Ok(Report::empty(account));
         };
         Ok(report_from_figures(account, &run, &figures))
@@ -665,7 +667,9 @@ impl Engine {
         _owner: &OwnerAccess,
         account: &str,
     ) -> Result<ReportSummary, EngineError> {
-        let Some((run, figures)) = self.load_current_figures(account, true)? else {
+        let (_, Some((run, figures))) =
+            self.load_figures(account, true, |_, current, _| current)?
+        else {
             return Ok(ReportSummary::empty(account));
         };
         Ok(summary_from_figures(account, &run, &figures))
@@ -679,7 +683,8 @@ impl Engine {
         account: &str,
     ) -> Result<Option<Report>, EngineError> {
         Ok(self
-            .load_published_figures(account)?
+            .load_figures(account, false, |_, _, published| published)?
+            .1
             .map(|(run, figures)| report_from_figures(account, &run, &figures)))
     }
 
@@ -690,7 +695,8 @@ impl Engine {
         account: &str,
     ) -> Result<Option<ReportSummary>, EngineError> {
         Ok(self
-            .load_published_figures(account)?
+            .load_figures(account, false, |_, _, published| published)?
+            .1
             .map(|(run, figures)| summary_from_figures(account, &run, &figures)))
     }
 
@@ -701,26 +707,10 @@ impl Engine {
         _owner: &OwnerAccess,
         account: &str,
     ) -> Result<AccountDetailData, EngineError> {
-        // One snapshot: the account, the choice of run and its figures agree.
-        let epoch = self.store.cache().epoch();
-        let (info, from_published, chosen, keep) = self.read(|tx| {
-            let info = load_account(tx, account)?;
-            let current = latest_run(tx, account)?;
-            let published = published_run(tx, account)?;
-            let keep = keep_run_ids(current.as_ref(), published.as_ref());
-            let from_published = info.state != "connected" && published.is_some();
-            let Some(run) = (if from_published { published } else { current }) else {
-                return Ok((info, false, None, keep));
-            };
-            let figures = match self
-                .store
-                .cache()
-                .get(&run.run_id, run.version, false, false)
-            {
-                Some(figures) => figures,
-                None => Arc::new(compute_figures(tx, &run.run_id)?),
-            };
-            Ok((info, from_published, Some((run, figures)), keep))
+        let mut from_published = false;
+        let (info, chosen) = self.load_figures(account, false, |info, current, published| {
+            from_published = info.state != "connected" && published.is_some();
+            if from_published { published } else { current }
         })?;
         let Some((run, figures)) = chosen else {
             return Ok(AccountDetailData {
@@ -744,14 +734,6 @@ impl Engine {
                 periods: BTreeMap::new(),
             });
         };
-        self.store.cache().insert(
-            epoch,
-            account,
-            &run.run_id,
-            run.version,
-            Arc::clone(&figures),
-            &keep,
-        );
         Ok(AccountDetailData {
             account: info,
             from_published,
@@ -774,101 +756,48 @@ impl Engine {
         })
     }
 
-    fn load_current_figures(
+    /// Chooses one run of the account and gets its figures, cached or computed.
+    /// Everything comes from one snapshot, so the account, the run and the
+    /// figures always agree. The cache lock is never held while running SQL.
+    fn load_figures(
         &self,
         account: &str,
-        allow_stale_running: bool,
-    ) -> Result<Option<(RunRow, Arc<RunFigures>)>, EngineError> {
-        for _ in 0..3 {
-            let (current, published_id) = self.read(|tx| {
-                load_account(tx, account)?;
-                let current = latest_run(tx, account)?;
-                let published_id = published_run_id(tx, account)?;
-                Ok((current, published_id))
-            })?;
-            let Some(run) = current else {
-                return Ok(None);
+        reuse_while_running: bool,
+        choose: impl FnOnce(&AccountInfo, Option<RunRow>, Option<RunRow>) -> Option<RunRow>,
+    ) -> Result<(AccountInfo, Option<RunWithFigures>), EngineError> {
+        let cache = self.store.cache();
+        // Taken before the snapshot: a later deletion or rebuild rejects it.
+        let epoch = cache.epoch();
+        let (info, chosen, computed) = self.read(|tx| {
+            let info = load_account(tx, account)?;
+            let current = latest_run(tx, account)?;
+            let published = published_run(tx, account)?;
+            let keep: Vec<String> = [&current, &published]
+                .into_iter()
+                .flatten()
+                .map(|run| run.run_id.clone())
+                .collect();
+            let Some(run) = choose(&info, current, published) else {
+                return Ok((info, None, None));
             };
-            let mut keep = vec![run.run_id.clone()];
-            if let Some(pid) = published_id
-                && !keep.contains(&pid)
-            {
-                keep.push(pid);
+            let reuse = reuse_while_running && run.state == "running";
+            if let Some(figures) = cache.get(&run.run_id, run.version, reuse) {
+                return Ok((info, Some((run, figures)), None));
             }
-            if let Some(result) =
-                self.load_or_compute_figures(account, run, allow_stale_running, &keep)?
-            {
-                return Ok(Some(result));
-            }
-        }
-        Err(EngineError::Stale)
-    }
-
-    fn load_published_figures(
-        &self,
-        account: &str,
-    ) -> Result<Option<(RunRow, Arc<RunFigures>)>, EngineError> {
-        for _ in 0..3 {
-            let (current_id, published) = self.read(|tx| {
-                load_account(tx, account)?;
-                let current_id = latest_run(tx, account)?.map(|r| r.run_id);
-                let published = published_run(tx, account)?;
-                Ok((current_id, published))
-            })?;
-            let Some(run) = published else {
-                return Ok(None);
-            };
-            let mut keep = vec![run.run_id.clone()];
-            if let Some(cid) = current_id
-                && !keep.contains(&cid)
-            {
-                keep.push(cid);
-            }
-            if let Some(result) = self.load_or_compute_figures(account, run, false, &keep)? {
-                return Ok(Some(result));
-            }
-        }
-        Err(EngineError::Stale)
-    }
-
-    /// Reads cached figures when valid, or computes them in a read transaction
-    /// without holding the cache lock across SQL.
-    fn load_or_compute_figures(
-        &self,
-        account: &str,
-        run: RunRow,
-        allow_stale_running: bool,
-        keep_run_ids: &[String],
-    ) -> Result<Option<(RunRow, Arc<RunFigures>)>, EngineError> {
-        let epoch = self.store.cache().epoch();
-        if let Some(figures) = self.store.cache().get(
-            &run.run_id,
-            run.version,
-            run.state == "running",
-            allow_stale_running,
-        ) {
-            return Ok(Some((run, figures)));
-        }
-        let computed = self.read(|tx| {
-            load_account(tx, account)?;
-            let Some(fresh) = load_run_by_id(tx, &run.run_id)? else {
-                return Ok(None);
-            };
-            let figures = compute_figures(tx, &fresh.run_id)?;
-            Ok(Some((fresh, Arc::new(figures))))
+            let figures = Arc::new(compute_figures(tx, &run.run_id)?);
+            Ok((info, Some((run, figures)), Some(keep)))
         })?;
-        let Some((fresh, figures)) = computed else {
-            return Ok(None);
-        };
-        self.store.cache().insert(
-            epoch,
-            account,
-            &fresh.run_id,
-            fresh.version,
-            Arc::clone(&figures),
-            keep_run_ids,
-        );
-        Ok(Some((fresh, figures)))
+        if let (Some((run, figures)), Some(keep)) = (&chosen, computed) {
+            cache.insert(
+                epoch,
+                account,
+                &run.run_id,
+                run.version,
+                figures.clone(),
+                &keep,
+            );
+        }
+        Ok((info, chosen))
     }
 
     pub fn status(
@@ -1078,7 +1007,7 @@ impl Engine {
         now: i64,
         build: impl FnOnce(&Connection, &str) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
-        self.write(|tx| {
+        let value = self.write(|tx| {
             let claim = Claim {
                 account: &failure.account,
                 run_id: &failure.run_id,
@@ -1142,7 +1071,12 @@ impl Engine {
                 )?;
             }
             build(tx, &failure.account)
-        })
+        })?;
+        if cause == "cursor-expired" {
+            // The rows are gone: their figures are not "slightly behind" (D3).
+            self.store.cache().invalidate_account(&failure.account);
+        }
+        Ok(value)
     }
 
     /// Test support hook used by the crash helper.
@@ -1192,6 +1126,8 @@ fn fetch(
 
 const RUN_COLUMNS: &str = "run_id, generation, state, cursor, version, reservation, \
     reservation_expires_at, reservation_seq, retries, retry_at, cause, high_water, cutoff";
+
+type RunWithFigures = (RunRow, Arc<RunFigures>);
 
 fn run_row(r: &Row<'_>) -> rusqlite::Result<RunRow> {
     Ok(RunRow {
@@ -1419,24 +1355,6 @@ fn run_status(state: &str) -> &str {
     if state == "running" { "partial" } else { state }
 }
 
-fn load_run_by_id(conn: &Connection, run_id: &str) -> rusqlite::Result<Option<RunRow>> {
-    conn.query_row(
-        &format!("SELECT {RUN_COLUMNS} FROM runs WHERE run_id = ?1"),
-        [run_id],
-        run_row,
-    )
-    .optional()
-}
-
-fn published_run_id(conn: &Connection, account: &str) -> rusqlite::Result<Option<String>> {
-    conn.query_row(
-        "SELECT run_id FROM published WHERE account = ?1",
-        [account],
-        |r| r.get(0),
-    )
-    .optional()
-}
-
 fn published_run(conn: &Connection, account: &str) -> rusqlite::Result<Option<RunRow>> {
     conn.query_row(
         &format!(
@@ -1447,19 +1365,6 @@ fn published_run(conn: &Connection, account: &str) -> rusqlite::Result<Option<Ru
         run_row,
     )
     .optional()
-}
-
-fn keep_run_ids(current: Option<&RunRow>, published: Option<&RunRow>) -> Vec<String> {
-    let mut keep = Vec::with_capacity(2);
-    if let Some(run) = current {
-        keep.push(run.run_id.clone());
-    }
-    if let Some(run) = published
-        && !keep.contains(&run.run_id)
-    {
-        keep.push(run.run_id.clone());
-    }
-    keep
 }
 
 fn compute_figures(conn: &Connection, run_id: &str) -> Result<RunFigures, EngineError> {
@@ -1571,5 +1476,28 @@ fn cause_code(error: &ProviderError) -> &'static str {
         ProviderError::Interrupted => "interrupted",
         ProviderError::Malformed | ProviderError::NotFound => "malformed",
         ProviderError::ApiDisabled => "api-disabled",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleting_an_account_empties_the_cache_of_every_handle() {
+        let dir = std::env::temp_dir().join(format!("mailherd-cache-{}", std::process::id()));
+        std::fs::create_dir(&dir).expect("temporary directory");
+        {
+            let engine = Engine::open(dir.join("db.sqlite")).expect("open");
+            let other = engine.handle().expect("handle");
+            engine
+                .ensure_started("A", "A", "synthetic", "r", 0)
+                .expect("start");
+            engine.report(&engine.owner_access(), "A").expect("report");
+            assert!(other.store.cache().get("run-1", 0, false).is_some());
+            other.delete_account_data("A").expect("delete");
+            assert!(engine.store.cache().get("run-1", 0, false).is_none());
+        }
+        std::fs::remove_dir_all(&dir).expect("clean up");
     }
 }

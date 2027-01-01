@@ -436,3 +436,71 @@ fn account_detail_never_mixes_two_moments() {
         );
     }
 }
+
+fn bulk(from: usize, n: usize) -> Vec<Metadata> {
+    (from..from + n)
+        .map(|i| meta(&format!("m-{i}"), Some("s@example.test"), Some(CUTOFF - 10)))
+        .collect()
+}
+
+#[test]
+fn a_rebuild_after_cursor_expiry_never_shows_the_dropped_figures() {
+    let db = TempDb::new();
+    let engine = db.engine();
+    setup_account(&engine, "X");
+    let owner = engine.owner_access();
+    commit(&engine, "X", bulk(0, 10_000), Some("c1"));
+    engine.report_summary(&owner, "X").unwrap();
+    let mut provider = SyntheticProvider::from_rows(vec![], 6)
+        .with_fault(Trigger::ListCall(1), Fault::CursorExpired);
+    engine
+        .step_status_with_clock("X", &mut provider, || T0)
+        .unwrap();
+    let later = T0 + 60_000;
+    let work = engine.reserve("X", later).unwrap().unwrap();
+    let batch = batch_for(&work, work.cursor.clone(), Some("c2".into()), bulk(0, 50));
+    engine.commit_batch(batch, later).unwrap();
+    assert_eq!(engine.report_summary(&owner, "X").unwrap().processed, 50);
+}
+
+#[test]
+fn running_reuse_ends_past_the_bound_and_never_applies_when_paused() {
+    let db = TempDb::new();
+    let engine = db.engine();
+    setup_account(&engine, "Y");
+    let owner = engine.owner_access();
+    let shown = || engine.report_summary(&owner, "Y").unwrap().processed;
+    commit(&engine, "Y", bulk(0, 5_000), Some("c1"));
+    assert_eq!(shown(), 5_000);
+    commit(&engine, "Y", bulk(5_000, 50), Some("c2"));
+    engine.pause("Y").unwrap();
+    assert_eq!(shown(), 5_050);
+    engine.resume("Y").unwrap();
+    commit(&engine, "Y", bulk(5_050, 50), Some("c3"));
+    commit(&engine, "Y", bulk(5_100, 50), Some("c4"));
+    assert_eq!(shown(), 5_150);
+}
+
+#[test]
+fn account_detail_chooses_like_the_card_and_is_exact() {
+    let db = TempDb::new();
+    let engine = db.engine();
+    setup_account(&engine, "Z");
+    let owner = engine.owner_access();
+    commit(&engine, "Z", bulk(0, 1), None);
+    engine.start_inventory("Z", "r2", CUTOFF).unwrap();
+    commit(&engine, "Z", bulk(0, 5_000), Some("c1"));
+    engine.report_summary(&owner, "Z").unwrap();
+    commit(&engine, "Z", bulk(5_000, 50), Some("c2"));
+    let connected = engine.account_detail(&owner, "Z").unwrap();
+    assert!(!connected.from_published);
+    assert_eq!(connected.processed, 5_050);
+    let mut provider =
+        SyntheticProvider::from_rows(vec![], 6).with_fault(Trigger::ListCall(1), Fault::Revoked);
+    engine
+        .step_status_with_clock("Z", &mut provider, || T0)
+        .unwrap();
+    let detail = engine.account_detail(&owner, "Z").unwrap();
+    assert!(detail.from_published);
+    assert_eq!(detail.processed, 1);
+}

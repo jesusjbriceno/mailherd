@@ -243,6 +243,9 @@ pub struct InventoryDetail {
     pub estimated_bytes: u64,
     pub known: u64,
     pub missing: u64,
+    /// Messages whose sender is unknown, even when the list is cut (S6).
+    pub unknown_senders: u64,
+    /// Known senders only.
     pub distinct_senders: usize,
     pub matched_senders: usize,
     pub senders: Vec<SenderCount>,
@@ -495,7 +498,11 @@ impl Service {
                 .accounts(&owner)
                 .map_err(map_engine)?
                 .into_iter()
-                .map(|a| engine.account_detail(&owner, &a.id).map_err(map_engine))
+                .filter_map(|a| match engine.account_detail(&owner, &a.id) {
+                    // Deleted since it was listed: the rest still counts.
+                    Err(EngineError::Denied) => None,
+                    other => Some(other.map_err(map_engine)),
+                })
                 .collect::<Result<Vec<_>, _>>()?,
         };
         let mut accounts = Vec::with_capacity(details.len());
@@ -535,7 +542,8 @@ impl Service {
             });
         }
         let needle = fold_case(query.unwrap_or("").trim());
-        let distinct_senders = senders_map.len();
+        let unknown_senders = senders_map.get(&None).copied().unwrap_or(0);
+        let distinct_senders = senders_map.keys().flatten().count();
         let mut senders: Vec<SenderCount> = senders_map
             .into_iter()
             .filter(|(sender, _)| {
@@ -576,6 +584,7 @@ impl Service {
             estimated_bytes,
             known,
             missing,
+            unknown_senders,
             distinct_senders,
             matched_senders,
             senders,
@@ -1728,12 +1737,12 @@ fn round(
     next
 }
 
-/// Case folding that never depends on the neighbouring letters, unlike
-/// `str::to_lowercase` with a final sigma: a substring stays a substring.
+/// Lower case letter by letter, with one form of sigma. `str::to_lowercase`
+/// looks at the neighbours of a sigma, so a substring could stop matching.
 fn fold_case(text: &str) -> String {
-    text.to_uppercase()
-        .chars()
+    text.chars()
         .flat_map(char::to_lowercase)
+        .map(|c| if c == 'ς' { 'σ' } else { c })
         .collect()
 }
 

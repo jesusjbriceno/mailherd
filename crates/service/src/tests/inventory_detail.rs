@@ -369,7 +369,7 @@ fn detail_combines_accounts_handles_never_started_and_search_rules() {
     assert_eq!(all.account, None);
     assert_eq!(all.accounts.len(), 3);
     assert_eq!(all.processed, 6);
-    assert_eq!(all.distinct_senders, 4);
+    assert_eq!(all.distinct_senders, 3);
     assert_eq!(all.matched_senders, 4);
     assert_eq!(
         all.senders[0].sender.as_deref(),
@@ -405,7 +405,7 @@ fn detail_combines_accounts_handles_never_started_and_search_rules() {
     let found = service
         .detail(None, Some("  álvaro  "))
         .expect("search alvaro");
-    assert_eq!(found.distinct_senders, 4);
+    assert_eq!(found.distinct_senders, 3);
     assert_eq!(found.matched_senders, 1);
     assert_eq!(
         found.senders[0].sender.as_deref(),
@@ -466,22 +466,75 @@ fn detail_caps_senders_at_200_and_reports_total_matches() {
 }
 
 #[test]
-fn search_finds_a_substring_despite_the_final_sigma() {
+fn search_ignores_case_letter_by_letter() {
     let dir = TempDir::new();
     let (service, engine) = test_service(&dir);
     engine
         .ensure_started("A", "A", SAMPLE_PROVIDER, "r", SAMPLE_CUTOFF)
         .expect("start");
-    commit(
-        &engine,
-        "A",
-        vec![meta("1", Some("ΌΣΚΑΡ@x.test"), None)],
-        None,
-    );
-    for query in ["ΌΣ", "όσ", "όσκαρ"] {
-        assert_eq!(
-            service.detail(None, Some(query)).unwrap().matched_senders,
-            1
-        );
+    let senders = ["ΌΣΚΑΡ@x.test", "ΟΔΟΣ@x.test", "ẞ@x.test", "I@x.test"];
+    let rows = senders.iter().map(|s| meta(s, Some(s), None)).collect();
+    commit(&engine, "A", rows, None);
+    for (query, matches) in [
+        ("ΌΣ", 1),
+        ("όσκαρ", 1),
+        ("οδοσ", 1),
+        ("οδος", 1),
+        ("ß", 1),
+        ("i@", 1),
+        ("ı", 0),
+    ] {
+        let found = service.detail(None, Some(query)).expect("detail");
+        assert_eq!(found.matched_senders, matches, "{query}");
     }
+}
+
+#[test]
+fn unknown_senders_are_counted_even_when_the_list_is_cut() {
+    let dir = TempDir::new();
+    let (service, engine) = test_service(&dir);
+    engine
+        .ensure_started("A", "A", SAMPLE_PROVIDER, "r", SAMPLE_CUTOFF)
+        .expect("start");
+    let mut rows = vec![meta("none", None, None)];
+    for i in 0..400 {
+        let sender = format!("s{}@x.test", i / 2);
+        rows.push(meta(&format!("m{i}"), Some(&sender), None));
+    }
+    commit(&engine, "A", rows, None);
+    let detail = service.detail(Some("A"), None).expect("detail");
+    assert!(detail.senders.iter().all(|s| s.sender.is_some()));
+    assert_eq!((detail.unknown_senders, detail.distinct_senders), (1, 200));
+    let searched = service.detail(Some("A"), Some("s1@")).expect("detail");
+    assert_eq!((searched.unknown_senders, searched.matched_senders), (1, 1));
+}
+
+#[test]
+fn detail_sums_every_figure_and_orders_months_and_senders() {
+    let dir = TempDir::new();
+    let (service, engine) = test_service(&dir);
+    for id in ["A", "B"] {
+        engine
+            .ensure_started(id, id, SAMPLE_PROVIDER, "r", SAMPLE_CUTOFF)
+            .expect("start");
+        let rows = vec![
+            meta("1", Some("a@example.test"), Some(SAMPLE_CUTOFF - 10)),
+            meta("2", Some("z@example.test"), Some(0)),
+            meta("3", Some("z@example.test"), None),
+        ];
+        commit(&engine, id, rows, None);
+    }
+    let all = service.detail(None, None).expect("detail");
+    assert_eq!((all.processed, all.threads, all.read), (6, 6, 6));
+    assert_eq!((all.estimated_bytes, all.known), (1536, 6));
+    assert_eq!(all.senders[0].sender.as_deref(), Some("z@example.test"));
+    let months: Vec<_> = all
+        .periods
+        .iter()
+        .map(|p| (p.period.as_deref(), p.count))
+        .collect();
+    assert_eq!(
+        months,
+        [(Some("1970-01"), 2), (Some("2026-02"), 2), (None, 2)]
+    );
 }
