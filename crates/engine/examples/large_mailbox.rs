@@ -6,7 +6,9 @@
 //! Everything is generated: no provider, network or real address is involved.
 //! The database is encrypted, as on Windows, and deleted at the end.
 
-use mailherd_engine::{CommitBatch, Engine, Metadata, SAMPLE_CUTOFF};
+use mailherd_engine::{
+    CommitBatch, Engine, MailProvider, Metadata, Page, ProviderError, SAMPLE_CUTOFF,
+};
 use rusqlite::Connection;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -45,7 +47,47 @@ fn message(account: usize, index: usize, senders: usize) -> Metadata {
     }
 }
 
-/// Confirms one batch and returns how long the commit took.
+/// One-page provider so `step_status_with_clock` can be measured with zero I/O.
+struct OnePageProvider {
+    rows: Vec<Metadata>,
+    next: Option<String>,
+}
+
+impl MailProvider for OnePageProvider {
+    fn list_page(&mut self, _cursor: Option<&str>, _limit: usize) -> Result<Page, ProviderError> {
+        Ok(Page {
+            ids: self.rows.iter().map(|m| m.id.clone()).collect(),
+            next: self.next.clone(),
+        })
+    }
+
+    fn get_metadata(&mut self, id: &str) -> Result<Metadata, ProviderError> {
+        self.rows
+            .iter()
+            .find(|m| m.id == id)
+            .cloned()
+            .ok_or(ProviderError::NotFound)
+    }
+}
+
+/// Confirms one batch through `step_status_with_clock` (the worker path) and
+/// returns how long it took.
+fn step_status(
+    engine: &Engine,
+    account: &str,
+    rows: Vec<Metadata>,
+    next: Option<String>,
+) -> Duration {
+    let mut provider = OnePageProvider { rows, next };
+    let start = Instant::now();
+    engine
+        .step_status_with_clock(account, &mut provider, || 0)
+        .expect("step_status");
+    start.elapsed()
+}
+
+/// Confirms one batch through `commit_batch` (full report path) and returns how
+/// long the commit took.
 fn commit(engine: &Engine, account: &str, rows: Vec<Metadata>, next: Option<String>) -> Duration {
     let work = engine.reserve(account, 0).expect("reserve").expect("work");
     let batch = CommitBatch {
@@ -97,10 +139,14 @@ fn fill(engine: &Engine, account: usize, messages: usize, senders: usize, finish
             .min(next_checkpoint.unwrap_or(messages));
         let rows = (done..end).map(|i| message(account, i, senders)).collect();
         let next = (end < messages || !finish).then(|| format!("after-{end}"));
-        let took = commit(engine, &id, rows, next);
+        let took = if sampled && account == 0 && finish {
+            step_status(engine, &id, rows, next)
+        } else {
+            commit(engine, &id, rows, next)
+        };
         if sampled && account == 0 && finish {
             println!(
-                "  page of {} at {done:>7} messages: {:8.1} ms",
+                "  worker step page of {} at {done:>7} messages: {:8.1} ms",
                 end - done,
                 took.as_secs_f64() * 1000.0
             );
@@ -109,8 +155,27 @@ fn fill(engine: &Engine, account: usize, messages: usize, senders: usize, finish
     }
 }
 
-/// What Service::overview asks for, once per second, with the window open.
-fn overview(engine: &Engine) -> usize {
+/// Light summary overview (what `Service::overview` now calls).
+fn overview_light(engine: &Engine) -> usize {
+    let owner = engine.owner_access();
+    let items: Vec<_> = engine
+        .accounts(&owner)
+        .expect("accounts")
+        .iter()
+        .map(|a| {
+            (
+                engine.report_summary(&owner, &a.id).expect("summary"),
+                engine
+                    .published_summary(&owner, &a.id)
+                    .expect("published_summary"),
+            )
+        })
+        .collect();
+    serde_json::to_vec(&items).expect("json").len()
+}
+
+/// Old full-report overview, kept for comparison.
+fn overview_full(engine: &Engine) -> usize {
     let owner = engine.owner_access();
     let items: Vec<_> = engine
         .accounts(&owner)
@@ -127,11 +192,17 @@ fn overview(engine: &Engine) -> usize {
 }
 
 fn measure_overview(engine: &Engine, label: &str) {
-    let mut bytes = 0;
-    let ms = time(|| bytes = overview(engine));
+    let mut light_bytes = 0;
+    let light_ms = time(|| light_bytes = overview_light(engine));
     println!(
-        "overview, {label}: {ms:8.1} ms, {:7.1} KiB of JSON",
-        bytes as f64 / 1024.0
+        "overview (light), {label}: {light_ms:8.3} ms, {:7.1} KiB of JSON",
+        light_bytes as f64 / 1024.0
+    );
+    let mut full_bytes = 0;
+    let full_ms = time(|| full_bytes = overview_full(engine));
+    println!(
+        "overview (full),  {label}: {full_ms:8.3} ms, {:7.1} KiB of JSON",
+        full_bytes as f64 / 1024.0
     );
 }
 

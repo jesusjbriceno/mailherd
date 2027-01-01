@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
 
+mod inventory_detail;
 mod outlook;
 
 struct TempDir(PathBuf);
@@ -519,7 +520,7 @@ fn service_with(
     )
 }
 
-fn report_for(service: &Service, account: &str) -> Report {
+fn report_for(service: &Service, account: &str) -> ReportSummary {
     service
         .overview()
         .expect("overview")

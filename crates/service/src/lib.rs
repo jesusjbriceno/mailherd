@@ -1,10 +1,11 @@
 //! Headless MailHerd service (T4a, S2, S3, S9, S10, S12, S13).
 
 use mailherd_engine::{
-    Engine, EngineError, MailProvider, ProviderError, SyntheticProvider, storage_retry_delay,
+    AccountDetailData, Engine, EngineError, MailProvider, ProviderError, SyntheticProvider,
+    cmp_sender_name, storage_retry_delay,
 };
 use serde::{Serialize, Serializer};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -13,7 +14,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-pub use mailherd_engine::{AccountInfo, Report, SAMPLE_CUTOFF};
+pub use mailherd_engine::{
+    AccountInfo, PeriodCount, Report, ReportSummary, SAMPLE_CUTOFF, SenderCount,
+};
 pub use mailherd_vault::{
     Credential, DATABASE_KEY_FILE, DatabaseKey, ImapCredential, OutlookCredential, Protector,
     Secret, Vault, VaultError,
@@ -202,12 +205,48 @@ impl Serialize for ServiceError {
     }
 }
 
+/// Maximum number of senders returned by `Service::detail`.
+pub const DETAIL_SENDERS_LIMIT: usize = 200;
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OverviewItem {
     pub account: AccountInfo,
-    pub report: Report,
-    pub published: Option<Report>,
+    pub report: ReportSummary,
+    pub published: Option<ReportSummary>,
+}
+
+/// One account included in an inventory detail response.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetailAccount {
+    pub account: AccountInfo,
+    pub from_published: bool,
+    pub status: String,
+    pub complete: bool,
+    pub processed: u64,
+}
+
+/// Read-only detail of one account or of all accounts combined.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InventoryDetail {
+    pub account: Option<String>,
+    pub combined: bool,
+    pub accounts: Vec<DetailAccount>,
+    pub processed: u64,
+    pub excluded_after_cutoff: u64,
+    pub threads: u64,
+    pub unread: u64,
+    pub read: u64,
+    pub unknown_read: u64,
+    pub estimated_bytes: u64,
+    pub known: u64,
+    pub missing: u64,
+    pub distinct_senders: usize,
+    pub matched_senders: usize,
+    pub senders: Vec<SenderCount>,
+    pub periods: Vec<PeriodCount>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -427,8 +466,12 @@ impl Service {
         accounts
             .into_iter()
             .map(|account| {
-                let report = engine.report(&owner, &account.id).map_err(map_engine)?;
-                let published = engine.published(&owner, &account.id).map_err(map_engine)?;
+                let report = engine
+                    .report_summary(&owner, &account.id)
+                    .map_err(map_engine)?;
+                let published = engine
+                    .published_summary(&owner, &account.id)
+                    .map_err(map_engine)?;
                 Ok(OverviewItem {
                     account,
                     report,
@@ -436,6 +479,108 @@ impl Service {
                 })
             })
             .collect()
+    }
+
+    /// Read-only detail of one account (`Some(id)`) or all accounts summed (`None`).
+    pub fn detail(
+        &self,
+        account: Option<&str>,
+        query: Option<&str>,
+    ) -> Result<InventoryDetail, ServiceError> {
+        let engine = &self.inner.engine;
+        let owner = engine.owner_access();
+        let details: Vec<AccountDetailData> = match account {
+            Some(id) => vec![engine.account_detail(&owner, id).map_err(map_engine)?],
+            None => engine
+                .accounts(&owner)
+                .map_err(map_engine)?
+                .into_iter()
+                .map(|a| engine.account_detail(&owner, &a.id).map_err(map_engine))
+                .collect::<Result<Vec<_>, _>>()?,
+        };
+        let mut accounts = Vec::with_capacity(details.len());
+        let mut processed = 0u64;
+        let mut excluded_after_cutoff = 0u64;
+        let mut threads = 0u64;
+        let mut unread = 0u64;
+        let mut read = 0u64;
+        let mut unknown_read = 0u64;
+        let mut estimated_bytes = 0u64;
+        let mut known = 0u64;
+        let mut missing = 0u64;
+        let mut senders_map: BTreeMap<Option<String>, u64> = BTreeMap::new();
+        let mut periods_map: BTreeMap<Option<String>, u64> = BTreeMap::new();
+        for d in details {
+            processed += d.processed;
+            excluded_after_cutoff += d.excluded_after_cutoff;
+            threads += d.threads;
+            unread += d.unread;
+            read += d.read;
+            unknown_read += d.unknown_read;
+            estimated_bytes += d.estimated_bytes;
+            known += d.known;
+            missing += d.missing;
+            for (sender, count) in d.senders {
+                *senders_map.entry(sender).or_insert(0) += count;
+            }
+            for (period, count) in d.periods {
+                *periods_map.entry(period).or_insert(0) += count;
+            }
+            accounts.push(DetailAccount {
+                account: d.account,
+                from_published: d.from_published,
+                status: d.status,
+                complete: d.complete,
+                processed: d.processed,
+            });
+        }
+        let needle = query.unwrap_or("").trim().to_lowercase();
+        let distinct_senders = senders_map.len();
+        let mut senders: Vec<SenderCount> = senders_map
+            .into_iter()
+            .filter(|(sender, _)| {
+                if needle.is_empty() {
+                    true
+                } else {
+                    sender
+                        .as_deref()
+                        .is_some_and(|s| s.to_lowercase().contains(&needle))
+                }
+            })
+            .map(|(sender, count)| SenderCount { sender, count })
+            .collect();
+        let matched_senders = senders.len();
+        senders.sort_by(|a, b| {
+            b.count
+                .cmp(&a.count)
+                .then_with(|| cmp_sender_name(&a.sender, &b.sender))
+        });
+        senders.truncate(DETAIL_SENDERS_LIMIT);
+
+        let mut periods: Vec<PeriodCount> = periods_map
+            .into_iter()
+            .map(|(period, count)| PeriodCount { period, count })
+            .collect();
+        periods.sort_by(|a, b| cmp_sender_name(&a.period, &b.period));
+
+        Ok(InventoryDetail {
+            account: account.map(str::to_string),
+            combined: account.is_none(),
+            accounts,
+            processed,
+            excluded_after_cutoff,
+            threads,
+            unread,
+            read,
+            unknown_read,
+            estimated_bytes,
+            known,
+            missing,
+            distinct_senders,
+            matched_senders,
+            senders,
+            periods,
+        })
     }
 
     pub fn add_sample(&self, account: &str) -> Result<(), ServiceError> {
@@ -463,9 +608,11 @@ impl Service {
 
     /// All at once: start-up completes a sample that is only partly there.
     pub fn remove_samples(&self) -> Result<(), ServiceError> {
-        for item in self.overview()? {
-            if item.account.provider == SAMPLE_PROVIDER {
-                self.delete_local_data(&item.account.id)?;
+        let owner = self.inner.engine.owner_access();
+        let accounts = self.inner.engine.accounts(&owner).map_err(map_engine)?;
+        for account in accounts {
+            if account.provider == SAMPLE_PROVIDER {
+                self.delete_local_data(&account.id)?;
             }
         }
         Ok(())
@@ -1552,12 +1699,15 @@ fn round(
         ("pending" | "running" | "waiting", _) => {}
         _ => return Next::Idle,
     }
-    let Ok(report) = inner.engine.step_with_clock(account, provider, now_ms) else {
+    let Ok(step) = inner
+        .engine
+        .step_status_with_clock(account, provider, now_ms)
+    else {
         return back_off();
     };
-    let next = match report.status.as_str() {
-        "waiting" if report.cause.as_deref() == Some("storage") => return back_off(),
-        "waiting" => Next::After(report.retry_at.map_or(Duration::ZERO, until)),
+    let next = match step.status.as_str() {
+        "waiting" if step.cause.as_deref() == Some("storage") => return back_off(),
+        "waiting" => Next::After(step.retry_at.map_or(Duration::ZERO, until)),
         "pending" | "partial" => {
             let after = inner.engine.status(&owner, account);
             // Without progress a write failed and could not even be recorded.

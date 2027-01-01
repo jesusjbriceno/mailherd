@@ -203,12 +203,12 @@ function card(item) {
     shownReport.excludedAfterCutoff && number(shownReport.excludedAfterCutoff) + ' posteriores a la fecha de corte, sin incluir.',
     !report.complete && published && shownReport !== published && 'Sigue disponible el último inventario completo, con ' + number(published.processed) + ' mensajes.'
   ].filter(Boolean)
-  const senders = Object.entries(shownReport.senders).sort((a, b) => b[1] - a[1]).slice(0, 5)
+  const senders = shownReport.topSenders ?? []
   return '<section class="card pad" aria-label="' + esc(account.displayName) + '"><div class="between"><h2>' + esc(account.displayName) +
     '</h2><span class="tag ' + tone + '">' + label + '</span></div>' +
     (['pending', 'partial'].includes(report.status) && active(report) ? '<progress aria-label="Inventario en curso"></progress>' : '') +
     '<dl class="figures">' + figures.map(([k, v]) => '<div><dt>' + k + '</dt><dd>' + (typeof v === 'number' ? number(v) : v) + '</dd></div>').join('') + '</dl>' +
-    (senders.length ? '<ul class="senders">' + senders.map(([s, n]) => '<li><span>' + esc(s === 'unknown' ? 'Remitente desconocido' : s) + '</span><b>' + number(n) + '</b></li>').join('') + '</ul>' : '') +
+    (senders.length ? '<ul class="senders">' + senders.map(({ sender, count }) => '<li><span>' + esc(sender ?? 'Remitente desconocido') + '</span><b>' + number(count) + '</b></li>').join('') + '</ul>' : '') +
     notes.map(n => '<p>' + n + '</p>').join('') + '<div class="row">' + actions(item) + '</div></section>'
 }
 const connecting = provider => '<section class="card pad connect"><h2>Termina en el navegador</h2>' +
