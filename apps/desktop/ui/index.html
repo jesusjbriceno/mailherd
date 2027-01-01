@@ -36,6 +36,23 @@
       </section>
     </div>
   </main>
+  <main id="rules" hidden>
+    <div class="title">
+      <button class="btn" data-command="close_rules">Volver al inventario</button>
+      <h1 id="rules-title" tabindex="-1"></h1>
+      <p>Escribe una regla y MailHerd calcula a qué mensajes de este inventario afectaría. Es una simulación: no cambia nada en tu correo. Las reglas no se guardan y se pierden al volver al inventario.</p>
+    </div>
+    <form id="rules-form" novalidate>
+      <div id="rules-list"></div>
+      <p id="rules-error" class="error" role="alert"></p>
+      <div class="row">
+        <button type="submit" class="btn primary">Simular</button>
+        <button type="button" class="btn" id="rules-add">Añadir otra regla</button>
+      </div>
+    </form>
+    <p id="rules-status" role="status"></p>
+    <div id="rules-result"></div>
+  </main>
   <p id="toast" role="status"></p>
   <dialog id="confirm" class="card pad" aria-labelledby="confirm-title" aria-describedby="confirm-text">
     <form method="dialog">

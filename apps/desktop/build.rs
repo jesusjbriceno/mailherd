@@ -4,6 +4,7 @@ use std::{fs, path::Path};
 const COMMANDS: &[&str] = &[
     "overview",
     "detail",
+    "simulate_rules",
     "setup_sample",
     "remove_samples",
     "add_gmail",

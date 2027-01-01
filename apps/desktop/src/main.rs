@@ -4,8 +4,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use mailherd_service::{
-    BrowserOpener, DisconnectResult, ImapRequest, InventoryDetail, OverviewItem, Secret, Service,
-    ServiceError, SystemBrowser, open_service, reset_data,
+    BrowserOpener, DisconnectResult, ImapRequest, InventoryDetail, OverviewItem, Rule,
+    RuleSimulation, Secret, Service, ServiceError, SystemBrowser, open_service, reset_data,
 };
 use serde::Serialize;
 use std::fs::File;
@@ -65,6 +65,16 @@ fn detail(
     query: Option<String>,
 ) -> Result<InventoryDetail, ServiceError> {
     service.detail(account.as_deref(), query.as_deref())
+}
+
+/// Read-only: what these rules would propose. Nothing is stored or carried out.
+#[tauri::command(async)]
+fn simulate_rules(
+    service: State<'_, Service>,
+    account: &str,
+    rules: Vec<Rule>,
+) -> Result<RuleSimulation, ServiceError> {
+    service.simulate_rules(account, rules)
 }
 
 #[tauri::command(async)]
@@ -333,6 +343,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             overview,
             detail,
+            simulate_rules,
             setup_sample,
             remove_samples,
             add_gmail,
