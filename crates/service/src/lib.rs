@@ -2,7 +2,7 @@
 
 use mailherd_engine::{
     AccountDetailData, Condition, Engine, EngineError, MailProvider, ProviderError,
-    SyntheticProvider, cmp_sender_name, storage_retry_delay,
+    SyntheticProvider, cmp_sender_name, fold_case, storage_retry_delay,
 };
 use serde::{Serialize, Serializer};
 use std::collections::{BTreeMap, HashMap};
@@ -1764,27 +1764,6 @@ fn round(
     };
     *failures = 0;
     next
-}
-
-/// Unicode case folding, letter by letter: lower, upper and lower again joins
-/// the forms of sigma and turns a sharp s into "ss". `str::to_lowercase` looks
-/// at the neighbours, so a substring could stop matching. The dotless i is the
-/// one letter that folding keeps apart from its capital.
-fn fold_case(text: &str) -> String {
-    let fold = |c: char| {
-        c.to_lowercase()
-            .flat_map(char::to_uppercase)
-            .flat_map(char::to_lowercase)
-    };
-    let mut folded = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c == 'ı' {
-            folded.push(c);
-        } else {
-            folded.extend(fold(c));
-        }
-    }
-    folded
 }
 
 fn ensure_known_provider(provider: &str) -> Result<(), ServiceError> {

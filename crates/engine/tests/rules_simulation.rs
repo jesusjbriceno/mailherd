@@ -111,11 +111,13 @@ fn chooses_published_when_disconnected_and_current_when_connected() {
     assert!(!connected.from_published);
     assert_eq!(connected.total, 12);
 
-    // Start a rebuild while connected: uses current (empty/pending) run.
-    engine.start_inventory("A", "rebuild", CUTOFF).unwrap();
+    // A rebuild with a later cutoff, started while connected: uses the current, empty run.
+    let later = CUTOFF + 365 * MS_PER_DAY;
+    engine.start_inventory("A", "rebuild", later).unwrap();
     let rebuilding = engine.simulate_rules(&owner, "A", &rules).unwrap();
     assert!(!rebuilding.from_published);
     assert_eq!(rebuilding.total, 0);
+    assert_eq!(rebuilding.cutoff, later);
 
     // Disconnect: falls back to published run like account_detail.
     engine.disconnect("A", generation).unwrap();
@@ -124,6 +126,16 @@ fn chooses_published_when_disconnected_and_current_when_connected() {
     assert_eq!(disconnected.total, 12);
     assert_eq!(disconnected.status, "complete");
     assert!(disconnected.complete);
+
+    // Ages count up to the cutoff of the run shown, not of the newer one.
+    assert_eq!(disconnected.cutoff, CUTOFF);
+    let old = vec![rule(
+        "archive-old",
+        RuleAction::Archive,
+        vec![Condition::MinAgeDays(365)],
+    )];
+    let aged = engine.simulate_rules(&owner, "A", &old).unwrap();
+    assert_eq!(aged.outcomes.archive, 0);
 }
 
 #[test]
